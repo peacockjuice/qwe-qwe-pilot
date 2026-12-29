@@ -13,7 +13,7 @@ sources:
   - resource: "qwe-qwe pilot 1.2, Sources/engine.py"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T14:30:04Z"
+  at: "2026-12-29T16:21:58Z"
 ---
 
 # How qwe-qwe pilot works
@@ -48,6 +48,7 @@ The project owner chose the look. Keep to these rules when you change it:
 - The display is a one-bit screen of 110 by 154 dots. A dot is ink or paper. The only shades are the slow fade between the two and the soft shadow in the light theme.
 - Only what Return acts on is solid. A frame marks the key that Command-Return presses.
 - The dark theme swaps ink and paper and darkens the case. There is no backlight.
+- Nothing stops a running server before the screen has warned about it. The second click of a double click does nothing on a screen that the first one opened.
 - The letters, the icons and the goose are the project's own, drawn in `Sources/Lcd.swift`.
 
 ## Where the values are stored

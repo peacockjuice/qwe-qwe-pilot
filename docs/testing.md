@@ -15,7 +15,7 @@ sources:
   - resource: "qwe-qwe pilot 1.2, Tests/long-context.mjs"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T14:30:04Z"
+  at: "2026-12-29T16:21:58Z"
 ---
 
 # Checks before a release
@@ -44,15 +44,16 @@ build/Render --test
 
 ### What these checks do not show
 
-- **Stubs hide bugs.** 55 tests passed even though Splash would not have started because of a space in the path. Test the code that reads processes and engine responses against a real process. A test for a fixed bug must fail on the old code.
+- **Stubs hide bugs.** 55 tests passed even though Splash would not have started because of a space in the path. Test the code that reads processes and engine responses against a real process. A test for a fixed bug must fail on the old code. To prove any other check, break its rule in a copy of the project: twice, a broken rule went unnoticed.
 - **The states are set by hand.** `Desk` and the situations in `Tests/Scenes.swift` answer the way `pilot.py` does. When you change `pilot.py`, change them too: when the versions differ, for example, it also turns on `drift`.
-- **The live speed has not been checked on a real server.** The [speed during an answer](./diagnostics.md) comes from how the count of generated tokens grows between two readings, and the tests make up that count. If a real server does not update it during an answer, the panel shows the average.
+- **The tests make up the count of generated tokens**, which gives the [speed during an answer](./diagnostics.md). It was right on a real Splash on 2026-12-29. Check it again after you update Splash.
 - **Nobody looks at the window.** The tests do not show how it looks on a display, how a real trackpad feels or what VoiceOver says aloud. After a visible change, open the app and look.
 - **The installer tests never open an app.** They do not show that an update quits the running panel, and the late failure in them is simulated. Check the quit by hand: run `install.py` again while the panel is open.
 
 ## Comparing versions and engines
 
 - Measure **speed** on AC power, not right after a build, with the same requests and in the order A → B → A. On a Mac with a drained battery it dropped by half, and different requests in Splash give from 76 to 183 tokens per second.
+- Keep the **requests and the script** behind every figure you publish. The [refusal count](./model-versions.md) cannot be repeated without them.
 - Compare **quality** on hundreds of questions with known answers. Even two identical models usually fail a threshold of "worse in no more than 3 pairs out of 10".
 
 ## On a live Mac
@@ -65,9 +66,11 @@ Both scripts use the local model. Run them one at a time, when the server and th
 /usr/bin/python3 -I -B Tests/live.py --run-on-idle-mac
 ```
 
-The test uses the Python module from the **installed app**. It talks to bb, changes your live limits, and switches and restarts the servers. The files `preferences.json` and `previous.json` can change: compare them with the originals after the last server stop. Before you run the test, check that the right version is installed and bb is available.
+The test uses the Python module from the **installed app**. It talks to bb, changes your live limits, and switches and restarts the servers. The files `preferences.json` and `previous.json` can change: copy them first, and put them back after the last server stop. Before you run the test, check that the right version is installed and bb is available.
 
 If the check succeeds, both engines answered, the three Pi and oMLX files have their original contents again, and the chat levels are unchanged. The output should end with `bb levels preserved`. After a failure, check the [state and restore it](./recovery.md).
+
+This test checks `pilot.py`, not the panel. To check the panel on a live server, drive it as `Tests/Booth.swift` does, but with the real `Bridge` and an empty `saveSizing`. Put the program in an app bundle with `pilot.py` and `engine.py` in its resources. After a start or a switch, **Done** waits for Return.
 
 ### Long context in Pi
 
