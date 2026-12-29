@@ -55,5 +55,5 @@ const result=await compact(plan,model,apiKey,undefined,'Retain the exact markers
 assert(result.summary.includes('KITE85'))
 record({type:'compaction',...result})
 console.log('Pi checkpoint persisted in test memory, resuming')
-await step('Give only the original project marker and the new marker, separated by a space.','KITE85 FIR90')
+await step('Give only two markers, separated by a space: the first of the three original markers, then the new one. Nothing else.','KITE85 FIR90')
 console.log('PASS')
