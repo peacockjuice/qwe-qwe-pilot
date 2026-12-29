@@ -1,11 +1,10 @@
 import Foundation
 import AppKit
-import SwiftUI
+import Combine
 
 func tokens(_ n: Int) -> String {
     if n == 1_048_576 { return "1M" }
-    if n % 1024 == 0 { return "\(n / 1024)K" }
-    return n.formatted()
+    return n % 1024 == 0 ? "\(n / 1024)K" : grouped(n)
 }
 /// Three digits a group and a plain space, whatever the system language. The
 /// screen has no picture for the other spaces.
@@ -47,16 +46,10 @@ struct Profile: Codable, Equatable {
         p.keep = max(4096, min(context / 8, 16384, context - p.reserve - 8192))
         return p
     }
-    private var reserveShort: Bool { response + 4096 > reserve }
-    private var crowded: Bool { keep + reserve + 8192 > context }
     var issue: String? {
-        if reserveShort { return "Reserve at least 4K more than the response limit." }
-        if crowded { return "Increase the context or reduce the response, history or reserve." }
+        if response + 4096 > reserve { return "Reserve must beat Response by 4K." }
+        if keep + reserve + 8192 > context { return "These limits do not fit the context." }
         return nil
-    }
-    /// The same for the small screen.
-    var briefIssue: String? {
-        reserveShort ? "Reserve must beat Response by 4K." : crowded ? "These limits do not fit the context." : nil
     }
 }
 struct Snapshot: Codable {
@@ -91,6 +84,10 @@ struct Snapshot: Codable {
         guard online, let running = runningVersion, let version else { return false }
         return running != version
     }
+    /// The weights the server really loaded, not the ones in the file.
+    var weights: String { runningVersion.map(versionName) ?? "Unknown" }
+    /// The goose has its beak open.
+    var honks: Bool { online && runningVersion == "uncensored" }
 }
 struct Chats: Decodable {
     let available: Bool
@@ -126,7 +123,23 @@ struct Bridge {
     var snapshot: () async throws -> Snapshot = { try await Bridge.call("snapshot") }
     var chats: () async throws -> Chats = { try await Bridge.call("bb") }
     var change: (Change) async throws -> ResultNote = { try await Bridge.call("change",data:JSONEncoder().encode($0)) }
-    var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var open: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var copy: @MainActor (String) -> Void = {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString($0,forType:.string)
+    }
+    /// VoiceOver says it.
+    var announce: @MainActor (String) -> Void = {
+        NSAccessibility.post(element:NSApp as Any,notification:.announcementRequested,
+                             userInfo:[.announcement:$0,.priority:NSAccessibilityPriorityLevel.high.rawValue])
+    }
+    var warn: @MainActor (_ title: String, _ text: String) -> Void = {
+        let alert = NSAlert()
+        (alert.messageText,alert.informativeText) = ($0,$1)
+        alert.runModal()
+    }
+    /// The memory of this Mac in GiB.
+    var capacity = Double(ProcessInfo.processInfo.physicalMemory)/1_073_741_824
     /// Automatic or manual sizing: the files do not tell, so the panel keeps it.
     var sizing: () -> Bool = { UserDefaults.standard.object(forKey:"automaticSizing") as? Bool ?? true }
     var saveSizing: (Bool) -> Void = { UserDefaults.standard.set($0,forKey:"automaticSizing") }
@@ -192,15 +205,15 @@ final class Controller: ObservableObject {
     @Published var chosen = "splash"
     @Published var version = "original"
     @Published var auto = true
-    @Published var operation = ""
+    /// A change is on its way.
+    @Published private(set) var working = false
     @Published var issue: String?
-    @Published var notice: String?
     @Published var warning: String?
     @Published var lastError: String?
     @Published var conflict = false
     /// A read the owner asked for is on its way.
     @Published private(set) var retrying = false
-    private let bridge: Bridge
+    let bridge: Bridge
     private var pace = Pace()
     private var nextBB = Date.distantPast
     private var reading = false
@@ -221,47 +234,18 @@ final class Controller: ObservableObject {
         return state.profile != draft || state.preferred != chosen || version != savedVersion || auto != savedAuto
     }
     var pending: Bool { editing || state?.drift == true || state?.versionError != nil }
-    var versionChange: Bool {
-        guard let state else { return false }
-        if state.versionError != nil { return true }
-        return version != state.version || (state.online && state.runningVersion != version)
-    }
-    /// The header tag: the version the server really loaded, with a warning
-    /// whenever that is not the selected one or cannot be named at all.
-    var versionTag: (name: String, alert: Bool) {
-        guard let state else { return (versionName(version), false) }
-        if state.versionUnknown { return ("Unknown", true) }
-        if let running = state.runningVersion {
-            return (versionName(running), state.versionMismatch || state.versionError != nil)
-        }
-        return (versionName(state.version ?? version), state.versionError != nil)
-    }
     var retryReload: Bool { state?.reloadPending == true && bb?.available == true }
-    var working: Bool { !operation.isEmpty }
     /// Qwen is busy: settings can be edited but not applied.
     var held: Bool { state?.busy == true || bb?.busy == true }
     var blocked: Bool { state == nil || issue != nil || working || held }
-    var reloadRequired: Bool {
-        state?.online == true && (chosen != state?.engine || versionChange ||
-            (chosen == "splash" && draft.context != state?.actual))
-    }
     /// Whether applying stops the server: the conditions of `change` in pilot.py.
-    /// Unlike `reloadRequired`, a damaged version file alone is no reason.
+    /// A damaged version file alone is no reason.
     var restarts: Bool {
         guard let state, state.online else { return false }
         return chosen != state.engine || loadsWeights || (chosen == "splash" && draft.context != state.actual)
     }
     private var loadsWeights: Bool { version != savedVersion || version != state?.runningVersion }
-    var mainTitle: String {
-        if state?.online != true { return pending ? "Save & Start" : "Start Server" }
-        if chosen != state?.engine { return "Switch Engine" }
-        if versionChange { return "Switch Version" }
-        if reloadRequired { return "Apply & Restart" }
-        return "Apply Changes"
-    }
     var status: String {
-        if working { return operation }
-        if issue != nil { return "Error" }
         switch state?.phase {
         case "sleeping": return "Standby"
         case "reading": return "Reading"
@@ -272,55 +256,7 @@ final class Controller: ObservableObject {
         case nil: return "Checking"
         }
     }
-    var bbCaption: String {
-        guard let bb else { return "Checking bb…" }
-        if !bb.available { return "bb unavailable" }
-        if bb.busy { return "Qwen is busy in bb" }
-        if retryReload { return "bb needs to reload the limits" }
-        if bb.levels.isEmpty { return "bb connected" }
-        return bb.levels.count == 1 ? "bb connected, 1 Qwen chat" : "bb connected, \(bb.levels.count) Qwen chats"
-    }
-    var helper: String? {
-        if let issue { return issue }
-        if working { return "Please wait before sending another request." }
-        if conflict { return "Settings changed elsewhere. Reset or apply your edits." }
-        if let lastError { return lastError }
-        if let err = draft.issue { return err }
-        if let warning { return warning }
-        if state?.busy == true {
-            if let count = state?.processed, let total = state?.prompt, state?.phase=="reading" {
-                return "Reading \(count.formatted()) of \(total.formatted()) tokens."
-            }
-            if let count = state?.generated { return "Generating, \(count.formatted()) tokens so far." }
-            return "Server busy. Changes unlock when it finishes."
-        }
-        if bb?.busy == true { return "Wait for Qwen to finish its current task in bb." }
-        if let problem = state?.versionError {
-            return "\(problem) Apply \(versionName(version)) to repair the file."
-        }
-        if state?.versionMismatch == true, let running = state?.runningVersion {
-            return "The server is running \(versionName(running)). Apply to load \(versionName(version))."
-        }
-        if state?.versionUnknown == true {
-            return "The server loaded a model folder Pilot does not know. Apply to load \(versionName(version))."
-        }
-        if state?.canSwitchVersion == false && version == "original" {
-            return "Uncensored is unavailable: its model files are missing."
-        }
-        if versionChange && version == "uncensored" {
-            return "Uncensored answers without the usual refusals. The engine reloads other weights."
-        }
-        if state?.drift == true { return "The server and Pi limits differ. Apply to sync." }
-        if reloadRequired { return "The server will reload. Your chats will be preserved." }
-        if editing && state?.online == false { return "Use Save Only in the menu to keep the server off." }
-        if editing && state?.profile.effort != draft.effort {
-            return "Pi default will change to \(levelName(draft.effort)). bb keeps each chat’s settings."
-        }
-        if editing && draft.preset == .quality { return "Experimental: allows longer responses of up to 24K tokens." }
-        if editing { return "These changes keep each bb chat’s settings." }
-        return notice
-    }
-    /// The one thing the home screen talks about, in the order of `helper`.
+    /// The one thing the home screen talks about.
     var matter: Matter? {
         guard let state else { return nil }
         if editing {
@@ -329,7 +265,7 @@ final class Controller: ObservableObject {
                 return Matter(step:question.step,brief:restarts ? "Changed elsewhere.\nUse your edits?\nServer restarts."
                                                               : "Settings changed\nelsewhere. Use\nyour edits?")
             }
-            if let issue = draft.briefIssue { return Matter(step:nil,brief:issue) }
+            if let issue = draft.issue { return Matter(step:nil,brief:issue) }
             return question
         }
         // A broken server says so even when it also counts as busy.
@@ -395,6 +331,9 @@ final class Controller: ObservableObject {
         guard let state, state.online, !["reading","loading","sleeping"].contains(state.phase) else { return nil }
         return pace.speed ?? state.speed
     }
+    /// The speed is that of the answer in progress, not the average.
+    var live: Bool { pace.speed != nil }
+    var capacity: Double { bridge.capacity }
     /// Engine memory in GiB.
     var memory: Double? { state?.online == true ? state?.memory.map { $0/1_073_741_824 } : nil }
     var memoryLow: Bool { state?.online == true && state?.pressure.map { $0.lowercased() != "normal" } == true }
@@ -415,7 +354,7 @@ final class Controller: ObservableObject {
         let folder = state?.preferred == "omlx" ? ".omlx/logs" : "Library/Application Support/Qwen Switch/logs"
         bridge.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(folder))
     }
-    func clearFeedback() { lastError=nil; notice=nil; warning=nil }
+    func clearFeedback() { lastError=nil; warning=nil }
     func preset(_ value: Preset) {
         draft = draft.applying(value)
         auto = true
@@ -437,7 +376,6 @@ final class Controller: ObservableObject {
         chosen = state?.previousEngine ?? chosen
         // A restore point written before versions existed keeps the current one.
         version = state?.previousVersion ?? version
-        notice = "Previous settings loaded. Apply to confirm."
     }
     func refreshBB(force: Bool=false) async {
         guard !checkingBB, !working, force || Date() >= nextBB else { return }
@@ -509,8 +447,7 @@ final class Controller: ObservableObject {
         clearFeedback()
         serial += 1
         reading = false
-        operation = ["start":"Starting","stop":"Stopping","copyReasoning":"Syncing","reload":"Syncing","restart":"Restarting"][action]
-            ?? (versionChange ? "Switching" : reloadRequired ? "Reloading" : "Applying")
+        working = true
         Task {
             do {
                 let result = try await bridge.change(request)
@@ -518,14 +455,12 @@ final class Controller: ObservableObject {
                 conflict = false
                 first = action == "apply" || action == "start"
                 if first { bridge.saveSizing(auto) }
-                notice = ["start":"Server ready.","stop":"Server stopped.","restart":"Server restarted.",
-                          "copyReasoning":"bb chats updated.","reload":"bb will use the new limits on the next turn."][action] ?? "Settings applied."
             } catch {
                 lastError=(error as? PilotError)?.message ?? "No confirmation from the local helper. Refresh before retrying."
             }
             // Still busy until the result is read: the old state would offer the same change again.
             await read(force:true)
-            operation = ""
+            working = false
             await refreshBB(force:true)
         }
     }

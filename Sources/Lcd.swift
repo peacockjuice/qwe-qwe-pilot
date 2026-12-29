@@ -226,7 +226,8 @@ extension Lcd {
         static let menuBar = Pose(x:1,y:-1,scale:0.36)
     }
 
-    /// The pilot, from the curves of `Goose`, redrawn for dots.
+    /// The pilot is a goose. It keeps its beak shut on the original weights and
+    /// honks on the uncensored ones.
     mutating func goose(_ pose: Pose, honk: Bool = false, asleep: Bool = false) {
         stamp(.goose(pose,honk:honk,asleep:asleep)) { $0.draw(pose,honk,asleep) }
     }

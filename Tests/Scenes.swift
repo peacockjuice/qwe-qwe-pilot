@@ -11,7 +11,7 @@ import Foundation
     var warning = ""
     /// The helper never answers.
     var stuck = false
-    private(set) var sent = [Change](), opened = [URL](), reads = 0, looks = 0
+    private(set) var sent = [Change](), opened = [URL](), copied = [String](), said = [String](), warned = [String](), reads = 0, looks = 0
 
     static let ready = Snapshot(engine:"splash",preferred:"splash",profile:.balance,previous:Profile.balance.applying(.speed),
         previousEngine:"splash",phase:"ready",busy:false,drift:false,actual:131072,speed:105.7,memory:gib(25.2),pressure:"normal",
@@ -23,7 +23,11 @@ import Foundation
         b.snapshot = { [self] in try read() }
         b.chats = { [self] in look() }
         b.change = { [self] in try await take($0) }
-        b.open = { [self] url in MainActor.assumeIsolated { opened.append(url) } }
+        b.open = { [self] in opened.append($0) }
+        b.copy = { [self] in copied.append($0) }
+        b.announce = { [self] in said.append($0) }
+        b.warn = { [self] title,_ in warned.append(title) }
+        b.capacity = 48
         b.sizing = { [self] in MainActor.assumeIsolated { automatic } }
         b.saveSizing = { [self] on in MainActor.assumeIsolated { automatic = on } }
         return b
@@ -73,14 +77,16 @@ extension Snapshot {
 
 /// The panel in one state, driven only by reports, keys and clicks.
 @MainActor struct Rig {
-    let desk = Desk(), c: Controller, screens: Screens
+    let desk: Desk, c: Controller, screens: Screens
 
     init(_ state: Situation, calm: Bool = true) {
-        let desk = self.desk
+        let desk = Desk()
+        self.init(state,desk,Screens(Controller(bridge:desk.bridge)),calm:calm)
+    }
+    init(_ state: Situation, _ desk: Desk, _ screens: Screens, calm: Bool) {
+        (self.desk,self.screens,c) = (desk,screens,screens.c)
         state.report(&desk.report)
         desk.bb = state.bb
-        c = Controller(bridge:desk.bridge)
-        screens = Screens(c,capacity:48)
         screens.calm = calm
         if !state.silent { c.receive(desk.report.settled,at:Date(timeIntervalSinceReferenceDate:0)); c.bb = desk.bb }
         look()
@@ -102,9 +108,9 @@ extension Snapshot {
         screens.click(zone.x+zone.width/2,zone.y+zone.height/2,count:count)
         look()
     }
-    func click(_ key: String) {
-        for zone in screens.zones { if case .key(_,key) = zone.act { click(zone); return } }
-    }
+    func click(_ key: String) { if let zone = targets.first(where:{ $0.role == .key && $0.name == key }) { click(zone) } }
+    /// What the mouse can press.
+    var targets: [Screens.Zone] { screens.zones.filter { $0.act != nil && $0.height > 0 } }
     /// Lets the change and the reads after it finish.
     @discardableResult func wait() -> Rig {
         func turn() { RunLoop.main.run(mode:.default,before:Date().addingTimeInterval(0.002)) }
@@ -125,6 +131,12 @@ extension Snapshot {
     var silent = false
     var edit: (Rig) -> Void = { _ in }
 
+    /// What the helper reports in a situation.
+    static func report(_ name: String) -> Snapshot {
+        var s = Desk.ready
+        named(name).report(&s)
+        return s.settled
+    }
     static func named(_ name: String) -> Situation { all.first { $0.name == name }! }
     private static let damage = "Could not read the selected model version. Open qwe-qwe pilot and apply a version."
     private static func omlx(_ s: inout Snapshot) { (s.engine,s.preferred,s.speed,s.memory) = ("omlx","omlx",77.8,Desk.gib(21.9)) }

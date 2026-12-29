@@ -8,8 +8,6 @@ enum Setting {
     var title: String { self == .version ? "Uncensored" : "\(self)".capitalized }
 }
 
-private func size(_ n: Int) -> String { n%1024 == 0 ? tokens(n) : grouped(n) }
-
 extension Controller {
     private static let engines = ["splash","omlx"], versions = ["original","uncensored"], levels = ["off","low","high","xhigh"]
 
@@ -29,11 +27,11 @@ extension Controller {
         case .engine: return engineName(chosen)
         case .version: return missing(s) ? "No files" : version == "uncensored" ? "On" : "Off"
         case .profile: return draft.preset?.rawValue ?? "Custom"
-        case .context: return size(draft.context)
-        case .response: return size(draft.response)
+        case .context: return tokens(draft.context)
+        case .response: return tokens(draft.response)
         case .advanced, .sizing: return auto ? "Auto" : "Manual"
-        case .history: return size(draft.keep)
-        case .reserve: return size(draft.reserve)
+        case .history: return tokens(draft.keep)
+        case .reserve: return tokens(draft.reserve)
         case .reasoning: return levelName(draft.effort)
         }
     }
@@ -44,7 +42,7 @@ extension Controller {
         case .profile: return Preset.allCases.map(\.rawValue)
         case .sizing: return ["Auto","Manual"]
         case .reasoning: return Self.levels.map(levelName)
-        default: return numbers(s).map(size)
+        default: return numbers(s).map(tokens)
         }
     }
     func set(_ s: Setting, to option: String) {
@@ -84,6 +82,38 @@ extension Controller {
     }
     /// Nothing to turn on. Turning Uncensored off never needs its files.
     func missing(_ s: Setting) -> Bool { s == .version && version == "original" && state?.canSwitchVersion == false }
+    /// The tooltip of a line.
+    func help(_ s: Setting) -> String {
+        switch s {
+        case .engine: return chosen == "omlx" ? "oMLX with multi-token prediction." : "Splash with DFlash 2."
+        case .version: return missing(s) ? "Install the Heretic v3 files to enable this." : "The Heretic v3 weights, with fewer refusals."
+        case .profile: return "Context and response limits together. Quality is experimental."
+        case .context: return "Capacity for instructions, chat, tools and output. Larger requests can take longer to read."
+        case .response: return "Upper limit per model call, including reasoning. Pi can reduce it near a full context."
+        case .advanced: return "Adjust history, reserved space and the Pi default."
+        case .sizing: return "Auto chooses a reserve based on the response limit and keeps recent messages in full."
+        case .history: return "Approximate number of tokens kept verbatim during compaction."
+        case .reserve: return "Pi starts summarizing before this much space remains."
+        case .reasoning: return "The Pi default, used when a client does not choose a level. Reasoning uses part of the response limit."
+        }
+    }
+}
+
+private extension Matter.Step {
+    /// The tooltip of its key.
+    var help: String {
+        switch self {
+        case .start: return "Start the server with these settings."
+        case .stop: return "Stop the server and release its memory."
+        case .swap: return "Save these settings and restart the server with them."
+        case .load: return "Restart the server with the chosen weights."
+        case .restart: return "Restart the server with these limits."
+        case .apply: return "Save these settings. The server keeps running."
+        case .sync: return "Put the saved limits on the server and in Pi. The server keeps running."
+        case .repair: return "Write the version file again. The server keeps running."
+        case .reload: return "Send the new limits to bb. Chats take them on the next turn."
+        }
+    }
 }
 
 /// The panel without its window: which screen is open, where the cursor is and
@@ -99,9 +129,16 @@ final class Screens {
         /// A key acts only under the name it was painted with.
         case key(Side,String)
     }
-    struct Zone {
+    /// A part of the picture: what a click on it does, and what VoiceOver and
+    /// the tooltips say about it. An option outside the picture has no height.
+    struct Zone: Equatable {
+        enum Role { case title, message, scale, row, option, item, key, arrow }
+        let role: Role
         let x, y, width, height: Int
-        let act: Act
+        var name = "", value = "", help = ""
+        var act: Act?
+        /// The same part on the next picture. A key with another name is another key.
+        func isSame(as other: Zone) -> Bool { role == other.role && (role == .title || name == other.name) }
         func holds(_ px: Int, _ py: Int) -> Bool { px >= x && px < x+width && py >= y && py < y+height }
     }
     enum Item: String { case restart = "Restart", stop = "Stop", restore = "Restore", chats = "Chats", logs = "Logs" }
@@ -111,13 +148,12 @@ final class Screens {
     /// `done` is the text after success. Without it the home screen opens.
     private struct Job { let title, text, time: String; let done: String? }
     private enum Page { case home, advanced, list(Setting,String), menu(Item), chats, ask(Consent), note(Note), work(Job) }
-    private struct Key { let name: String; let press: () -> Void }
+    private struct Key { let name, help: String; let press: () -> Void }
     private struct Keys { var left: Key?; var right: Key?; var main: Side?; var hint: String? }
 
     let c: Controller
     var calm = false
     private(set) var zones = [Zone]()
-    private let capacity: Double
     private var page = Page.home
     private var row = 0
     /// The key the cursor was put on, by its name.
@@ -126,16 +162,13 @@ final class Screens {
     private var painted: (enter: Act?, main: Act?)
     private var clicked: (place: Place, act: Act)?
     private var snake = Snake()
-    private var clock: TimeInterval?
+    /// When the snake or the scales took their last step.
+    private var stepped = -TimeInterval.infinity
     private var shown = (speed:0.0,memory:0.0)
     private var blink = false, wink = false
     private var rolled = (sum:0.0,at:-TimeInterval.infinity)
 
-    /// `capacity` is the memory of this Mac in GiB, the top of the right scale.
-    init(_ c: Controller, capacity: Double = Double(ProcessInfo.processInfo.physicalMemory)/1_073_741_824) {
-        self.c = c
-        self.capacity = capacity
-    }
+    init(_ c: Controller) { self.c = c }
 
     var place: Place {
         switch page {
@@ -159,7 +192,7 @@ final class Screens {
         case .note(let note): text = note.text
         default: break
         }
-        return text?.replacingOccurrences(of:"\n",with:" ")
+        return text.map(flat)
     }
 
     // MARK: Moving around
@@ -336,36 +369,37 @@ final class Screens {
 
     /// The two keys on the bottom line. `main` is the one Command-Return presses.
     private var keys: Keys {
-        let back = Key(name:"Back") { self.back() }
-        let menu = Key(name:"Menu") { self.go(.menu(self.items[0])) }
+        let back = Key(name:"Back",help:"Close this screen. Edits stay.") { self.back() }
+        let okay = Key(name:"OK",help:"Close this message.") { self.home() }
+        let menu = Key(name:"Menu",help:"Restart, previous settings, bb chats and logs.") { self.go(.menu(self.items[0])) }
         switch page {
         case .home:
             if place == .checking || place == .failed && c.retrying { return Keys(hint:"One moment") }
-            if place == .failed { return Keys(left:menu,right:Key(name:"Retry") { self.c.retry() },main:.right) }
+            if place == .failed { return Keys(left:menu,right:Key(name:"Retry",help:"Read the server again.") { self.c.retry() },main:.right) }
             let step = c.matter?.step
-            let next = step.map { step in Key(name:step.rawValue) { self.take(step) } }
+            func key(_ step: Matter.Step) -> Key { Key(name:step.rawValue,help:step.help) { self.take(step) } }
             if c.editing {
-                let reset = Key(name:"Reset") { self.c.reset(); self.home() }
+                let reset = Key(name:"Reset",help:"Discard edits and return to the saved settings.") { self.c.reset(); self.home() }
                 if c.held { return Keys(right:reset,hint:"Wait for Qwen") }
-                return Keys(left:next,right:reset,main:next == nil ? nil : .left)
+                return Keys(left:step.map(key),right:reset,main:step == nil ? nil : .left)
             }
             if c.held { return Keys(left:menu) }
-            let usual: Matter.Step = c.state?.online == true ? .stop : .start
-            return Keys(left:menu,right:next ?? Key(name:usual.rawValue) { self.take(usual) },main:(step ?? usual) == .stop ? nil : .right)
+            let next = step ?? (c.state?.online == true ? .stop : .start)
+            return Keys(left:menu,right:key(next),main:next == .stop ? nil : .right)
         case .advanced: return Keys(right:back)
-        case .list, .menu: return Keys(left:Key(name:"Select") { self.enter() },right:back)
+        case .list, .menu: return Keys(left:Key(name:"Select",help:"Choose the marked line.") { self.enter() },right:back)
         case .chats:
-            guard c.canCopy, let levels = c.bb?.levels else { return Keys(left:Key(name:"OK") { self.home() },main:.left) }
-            return Keys(left:Key(name:"Copy") { self.go(.ask(.copy(levels))) },right:back,main:.left)
+            guard c.canCopy, let levels = c.bb?.levels else { return Keys(left:okay,main:.left) }
+            return Keys(left:Key(name:"Copy",help:"Set the Pi default in all open Qwen chats, once.") { self.go(.ask(.copy(levels))) },right:back,main:.left)
         case .ask(let consent):
-            let name: String
+            let name, help: String
             switch consent {
-            case .stop: name = "Stop"
-            case .restart: name = "Restart"
-            case .copy: name = "Copy"
+            case .stop: (name,help) = ("Stop",Matter.Step.stop.help)
+            case .restart: (name,help) = ("Restart","Restart the server with the saved settings.")
+            case .copy: (name,help) = ("Copy","Replace the levels in these chats.")
             }
-            return Keys(left:Key(name:name) { self.agree(consent) },right:back)
-        case .note: return Keys(left:Key(name:"OK") { self.home() },main:.left)
+            return Keys(left:Key(name:name,help:help) { self.agree(consent) },right:back)
+        case .note: return Keys(left:okay,main:.left)
         case .work(let job): return Keys(hint:job.time)
         }
     }
@@ -383,7 +417,7 @@ final class Screens {
         }
     }
     /// What Return acts on.
-    private var aim: Act? {
+    var aim: Act? {
         if let aimed { return named(aimed) }
         switch page {
         case .home: return place == .home ? .row(Setting.home[row]) : nil
@@ -425,12 +459,14 @@ final class Screens {
     /// `count` is the number of the click in a double or triple click. The rest
     /// of it acts only on what took the first one, never on a new screen.
     func click(_ x: Int, _ y: Int, count: Int = 1) {
-        let act = zones.last { $0.holds(x,y) }?.act
+        let act = act(x,y)
         if count > 1 && (act != clicked?.act || place != clicked?.place) { return }
         clicked = act.map { (place,$0) }
         if let act { perform(act) }
     }
-    private func perform(_ act: Act) {
+    /// What a click at a dot does.
+    func act(_ x: Int, _ y: Int) -> Act? { zones.last { $0.holds(x,y) }?.act }
+    func perform(_ act: Act) {
         switch act {
         case .row(let s):
             stand(on:s)
@@ -451,7 +487,7 @@ final class Screens {
     }
     /// The cursor follows the mouse, except to a key that Return would not press.
     func hover(_ x: Int, _ y: Int) {
-        switch zones.last(where:{ $0.holds(x,y) })?.act {
+        switch act(x,y) {
         case .row(let s), .step(let s,_): stand(on:s)
         case .pick(let option): if case .list(let s,_) = page { page = .list(s,option) }
         case .key(let side,let name): if aimed != nil || place == .home { foot = (side,name) }
@@ -478,26 +514,37 @@ final class Screens {
     private var readings: (speed: Double, memory: Double) { (c.speed ?? 0,c.memory ?? 0) }
 
     /// Moves what moves on its own: the scales, the eye, the blink of low
-    /// memory and the snake. True if the picture changed.
-    func tick(_ now: TimeInterval) -> Bool {
-        let last = clock ?? now
-        clock = now
-        if calm { return false }
+    /// memory and the snake. Gives the time of the next move, nil when all is still.
+    func tick(_ now: TimeInterval) -> TimeInterval? {
+        if calm { return nil }
+        func due(_ pause: TimeInterval) -> Bool {
+            if now < stepped+pause { return false }
+            stepped = now
+            return true
+        }
         if place == .work {
-            let step = (now/0.12).rounded(.down) > (last/0.12).rounded(.down)
-            if step { snake.step() }
-            return step
+            if due(0.12) { snake.step() }
+            return stepped+0.12
         }
-        // Each 60 ms the scale covers 16% of the way that is left.
-        func glide(_ from: Double, _ to: Double) -> Double {
-            let left = (to-from)*pow(0.84,max(0,now-last)/0.06)
-            return abs(left) < 0.3 ? to : to-left
+        guard place == .home else { return nil }
+        let goal = readings
+        var next = [TimeInterval]()
+        if shown != goal && due(0.06) {
+            // A step covers 16% of the way that is left.
+            func glide(_ from: Double, _ to: Double) -> Double { abs(to-from) < 0.3 ? to : from+(to-from)*0.16 }
+            shown = (glide(shown.speed,goal.speed),glide(shown.memory,goal.memory))
         }
-        let old = (shown,blink,wink), goal = readings
-        shown = (glide(shown.speed,goal.speed),glide(shown.memory,goal.memory))
-        blink = c.memoryLow && now.truncatingRemainder(dividingBy:1.1) > 0.65
-        wink = c.state?.online == true && now.truncatingRemainder(dividingBy:4.6) < 0.16
-        return place == .home && (old.0 != shown || old.1 != blink || old.2 != wink)
+        if shown != goal { next.append(stepped+0.06) }
+        /// Whether `mark` has passed in the current period.
+        func passed(_ mark: TimeInterval, of period: TimeInterval) -> Bool {
+            let start = (now/period).rounded(.down)*period, passed = now >= start+mark
+            // Rounding can put the end of the period at this very moment.
+            next.append(max(now+0.001,start+(passed ? period : mark)))
+            return passed
+        }
+        blink = c.memoryLow && passed(0.65,of:1.1)
+        wink = awake && c.matter == nil && !passed(0.16,of:4.6)
+        return next.min()
     }
 
     // MARK: Drawing
@@ -507,23 +554,25 @@ final class Screens {
         if calm { (shown,blink,wink) = (readings,false,false) }
         zones = []
         var lcd = Lcd()
+        func head(_ title: String) {
+            lcd.header(title)
+            zone(.title,0,0,Lcd.width,12,title)
+        }
         switch page {
-        case .home: if let issue = c.issue { lcd.header("Error"); card(.warning,issue,&lcd) } else { drawHome(&lcd) }
+        case .home:
+            if let issue = c.issue { head("Error"); card(.warning,issue,&lcd); break }
+            // Where the label below has no room, the title says it: a blinking
+            // scale is no warning with Reduce Motion.
+            head(c.memoryLow && (c.matter != nil || c.state?.phase == "reading") ? "Memory is low" : c.status)
+            drawHome(&lcd)
         case .advanced:
-            lcd.header("Advanced")
+            head("Advanced")
             rows(Setting.more,14,&lcd)
             dotted(71,&lcd)
-            lcd.paragraph(c.draft.briefIssue ?? "Pi sums up at \(size(c.draft.context-c.draft.reserve)),\nkeeps the last \(size(c.draft.keep)).",82)
-        case .list(let s,let option): drawList(s,index(option,s),&lcd)
-        case .menu:
-            let item = self.item, (icon,text) = describe(item), x = Lcd.middle-4
-            lcd.header("Menu")
-            lcd.text(item.rawValue,x,20,.big,align:.center)
-            lcd.icon(icon,x,71)
-            lcd.text(text,x,115,align:.center)
-            zone(0,12,Lcd.width,126,.select(item))
-            scroll(items.firstIndex(of:item)!,items.count,&lcd)
-        case .chats: lcd.header("Chats"); card(.chats,chats,&lcd)
+            say(c.draft.issue ?? "Pi sums up at \(tokens(c.draft.context-c.draft.reserve)),\nkeeps the last \(tokens(c.draft.keep)).",82,&lcd)
+        case .list(let s,let option): head(s.title); drawList(s,index(option,s),&lcd)
+        case .menu: head("Menu"); drawMenu(&lcd)
+        case .chats: head("Chats"); card(.chats,chats,&lcd)
         case .ask(let consent):
             let title: String, icon: Lcd.Icon
             switch consent {
@@ -531,24 +580,30 @@ final class Screens {
             case .restart: (title,icon) = ("Restart",.restart)
             case .copy: (title,icon) = ("Chats",.chats)
             }
-            lcd.header(title)
+            head(title)
             card(icon,question(consent),&lcd)
         case .note(let note):
-            lcd.header(note.title)
+            head(note.title)
             if let icon = note.icon { card(icon,note.text,&lcd) }
-            else { lcd.goose(.done,honk:honking); lcd.paragraph(note.text,90) }
+            else { lcd.goose(.done,honk:honking); say(note.text,90,&lcd) }
         case .work(let job):
-            lcd.header(job.title)
+            head(job.title)
             lcd.box(2,13,106,106)
             snake.draw(on:&lcd)
             lcd.text(job.text,Lcd.middle,125,align:.center)
+            zone(.message,0,122,Lcd.width,13,"Message",job.text)
         }
         drawKeys(&lcd)
         painted = (aim,keys.main.flatMap(named))
         return lcd
     }
-    private var honking: Bool { c.state?.online == true && c.state?.runningVersion == "uncensored" }
-    private func zone(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ act: Act) { zones.append(Zone(x:x,y:y,width:w,height:h,act:act)) }
+    private var honking: Bool { c.state?.honks == true }
+    /// The goose has its eyes open.
+    private var awake: Bool { c.state.map { $0.online && $0.phase != "sleeping" } ?? true }
+    private func zone(_ role: Zone.Role, _ x: Int, _ y: Int, _ w: Int, _ h: Int, _ name: String = "", _ value: String = "",
+                      help: String = "", act: Act? = nil) {
+        zones.append(Zone(role:role,x:x,y:y,width:w,height:h,name:name,value:value,help:help,act:act))
+    }
     private func dotted(_ y: Int, _ lcd: inout Lcd) { for x in stride(from:0,to:Lcd.width,by:2) { lcd.dot(x,y) } }
     /// Three columns that narrow to a point.
     private func arrow(_ x: Int, _ y: Int, _ n: Int, _ on: Bool, _ lcd: inout Lcd) {
@@ -560,15 +615,17 @@ final class Screens {
     private func drawKeys(_ lcd: inout Lcd) {
         let keys = self.keys, aimed = self.aimed, y = Lcd.height-13
         for side in [Side.left,.right] {
-            guard let name = key(side)?.name else { continue }
-            let alone = side == .left && keys.right == nil
+            guard let key = key(side) else { continue }
+            let name = key.name, alone = side == .left && keys.right == nil
             let w = Lcd.Face.key.width(name)+8
             let x = side == .right ? Lcd.width-w : alone ? Lcd.nearest(Double(Lcd.middle)-Double(w)/2) : 0
             if aimed == side { lcd.fill(x,y,w,13) } else if keys.main == side { lcd.box(x,y,w,13) }
             lcd.text(name,x+4,y+2,.key,on:aimed != side)
-            zone(side == .right ? Lcd.middle : 0,y-2,alone ? Lcd.width : Lcd.middle,15,.key(side,name))
+            zone(.key,side == .right ? Lcd.middle : 0,y-2,alone ? Lcd.width : Lcd.middle,15,name,
+                 help:key.help+(keys.main == side && place == .home ? " Command-Return presses it from any line." : ""),act:.key(side,name))
         }
         if let hint = keys.hint {
+            zone(.message,0,y-2,keys.right == nil ? Lcd.width : Lcd.middle,15,"Hint",hint)
             if keys.right == nil { lcd.text(hint,Lcd.middle,Lcd.height-11,align:.center) } else { lcd.text(hint,4,Lcd.height-11) }
         }
     }
@@ -577,7 +634,11 @@ final class Screens {
     private func card(_ icon: Lcd.Icon, _ text: String, _ lcd: inout Lcd) {
         let n = Lcd.Face.small.wrap(text,102).count, y = n > 4 ? 137-n*11 : 88
         if y >= 78 { lcd.icon(icon,Lcd.middle,n > 4 ? y/2 : 48) }
+        say(text,y,&lcd)
+    }
+    private func say(_ text: String, _ y: Int, _ lcd: inout Lcd) {
         lcd.paragraph(text,y)
+        zone(.message,4,y,102,Lcd.Face.small.wrap(text,102).count*11,"Message",flat(text))
     }
     private func rows(_ rows: [Setting], _ top: Int, _ lcd: inout Lcd) {
         let live = place != .checking, resting = live && aimed == nil
@@ -590,24 +651,23 @@ final class Screens {
             if opens || on && !missing { arrow(Lcd.width-7,y+4,1,!on,&lcd) }
             if on && !missing && !opens { arrow(x-4,y+4,-1,false,&lcd) }
             guard live else { continue }
-            zone(0,y,Lcd.width,14,.row(s))
+            zone(.row,0,y,Lcd.width,14,s.title,value+(c.edited(s) ? ", edited" : ""),help:c.help(s),act:.row(s))
             if missing || opens { continue }
-            zone(Lcd.width-11,y,11,14,.step(s,1))
-            if on { zone(x-10,y,10,14,.step(s,-1)) }
+            zone(.arrow,Lcd.width-11,y,11,14,act:.step(s,1))
+            if on { zone(.arrow,x-10,y,10,14,act:.step(s,-1)) }
         }
     }
     private func scroll(_ i: Int, _ n: Int, _ lcd: inout Lcd) {
         let x = Lcd.width-4, y = 17, h = 112, thumb = 9
         for k in 0..<3 { lcd.fill(x-k,y+k,1+2*k,1); lcd.fill(x-k,y+h-1-k,1+2*k,1) }
-        zone(Lcd.width-14,y-4,14,20,.scroll(-1))
-        zone(Lcd.width-14,y+h-16,14,20,.scroll(1))
+        zone(.arrow,Lcd.width-14,y-4,14,20,act:.scroll(-1))
+        zone(.arrow,Lcd.width-14,y+h-16,14,20,act:.scroll(1))
         lcd.fill(x,y+6,1,h-12)
         lcd.fill(x-1,Lcd.nearest(Double(y+6)+Double(h-12-thumb)*(n < 2 ? 0 : Double(i)/Double(n-1))),3,thumb)
     }
     private func drawList(_ s: Setting, _ at: Int, _ lcd: inout Lcd) {
         let options = c.options(s), tall = s == .profile, h = tall ? 28 : 14, fit = tall ? 3 : 8
         let from = max(0,min(at-fit/2,options.count-fit)), long = options.count > fit
-        lcd.header(s.title)
         for (k,option) in options.dropFirst(from).prefix(fit).enumerated() {
             let y = 16+k*h, on = from+k == at, mid = y+(tall ? 9 : 6), w = long ? Lcd.width-10 : Lcd.width
             if on { lcd.fill(0,y,w,h) }
@@ -616,11 +676,13 @@ final class Screens {
                 if far <= 3.4 && (far > 2.4 || c.value(s) == option && far < 1.5) { lcd.dot(8+a,mid+b,!on) }
             } }
             lcd.text(option,17,y+(tall ? 5 : 3),tall ? .key : .small,on:!on)
-            if tall {
-                let limits = Preset.allCases[from+k].limits
-                lcd.text("\(tokens(limits.context)), reply \(tokens(limits.response))",17,y+17,on:!on)
-            }
-            zone(0,y,w,h,.pick(option))
+            if tall { lcd.text(limits(option),17,y+17,on:!on) }
+        }
+        // VoiceOver reaches every option, also those above and below the picture.
+        for (i,option) in options.enumerated() {
+            let y = 16+max(0,min(fit,i-from))*h, seen = i >= from && i < from+fit
+            zone(.option,0,y,long ? Lcd.width-10 : Lcd.width,seen ? h : 0,option,c.value(s) == option ? "Selected" : "Not selected",
+                 help:tall ? limits(option) : "",act:.pick(option))
         }
         if long { scroll(at,options.count,&lcd) }
     }
@@ -628,7 +690,7 @@ final class Screens {
     private func meters(_ lcd: inout Lcd) {
         let n = 11, right = Lcd.width-7
         func lit(_ value: Double, _ top: Double) -> Int { value <= 0 ? 0 : max(1,min(n,Lcd.nearest(value/top*Double(n)))) }
-        let speed = lit(shown.speed,120), memory = blink ? 0 : lit(shown.memory,capacity)
+        let speed = lit(shown.speed,120), memory = blink ? 0 : lit(shown.memory,c.capacity)
         for i in 0..<n {
             let y = 44-i*3
             if i < speed { lcd.fill(1,y,2+(i+1)/2,2) } else { lcd.dot(1,y+1) }
@@ -639,17 +701,22 @@ final class Screens {
         lcd.box(right,48,6,4); lcd.fill(right+2,47,2,1)
     }
     private func drawHome(_ lcd: inout Lcd) {
-        let phase = c.state?.phase, online = c.state?.online == true, waiting = c.state == nil, matter = c.matter
-        // Where the label below has no room, the title says it: a blinking
-        // scale is no warning with Reduce Motion.
-        lcd.header(c.memoryLow && (matter != nil || phase == "reading") ? "Memory is low" : c.status)
+        let matter = c.matter, waiting = c.state == nil
         meters(&lcd)
+        // The scales are read together with the numbers next to them.
+        let wide = matter == nil ? 40 : 10
+        zone(.scale,0,12,wide,41,"Speed",c.speed.map { String(format:"%.1f tokens per second",$0) } ?? "No reading",
+             help:c.speed == nil ? "Speed of the answers." : c.live ? "Live: the answer in progress." : "The average of the server.")
+        zone(.scale,Lcd.width-wide,12,wide,41,"Memory",c.memory.map { String(format:"%.1f of %.0f gibibytes",$0,c.capacity) } ?? "No reading",
+             help:"Memory of the engine. "+(c.state?.pressure.map { "Memory pressure on this Mac: \($0.lowercased())." } ?? "No reading of the memory pressure."))
         if let matter {
             let lines = Lcd.Face.small.wrap(matter.brief,86)
             lcd.paragraph(matter.brief,Lcd.nearest(33-Double(lines.count)*5.5),limit:86)
-            if matter.full != nil { zone(10,8,90,44,.details) }
+            zone(.message,10,12,90,41,"Message",flat(matter.full ?? matter.brief),help:matter.full == nil ? "" : "Read it in full.",
+                 act:matter.full == nil ? nil : .details)
         } else {
-            lcd.goose(.home,honk:honking,asleep:wink || !waiting && (!online || phase == "sleeping"))
+            let online = c.state?.online == true
+            lcd.goose(.home,honk:honking,asleep:wink || !awake)
             if online {
                 func number(_ v: Double?) -> String { v.map { String(format:"%.1f",$0) } ?? "–" }
                 lcd.text(number(c.speed),11,13,.big)
@@ -660,26 +727,39 @@ final class Screens {
                 lcd.text("z",75,20)
                 lcd.text("Z",82,13,.big)
             }
-            caption(&lcd)
+            let model = "Qwen4-35B-A3B in oQ4e", actual = c.state?.actual
+            zone(.message,10,43,90,10,"Status",caption(&lcd),
+                 help:online ? model+", \(tokens(actual ?? c.state!.profile.context)) of context on the server" : model)
         }
         if row > 0 || aimed != nil || waiting { dotted(53,&lcd) }
         rows(Setting.home,54,&lcd)
     }
+    private func drawMenu(_ lcd: inout Lcd) {
+        let items = self.items, at = items.firstIndex(of:item)!, x = Lcd.middle-4, (icon,text) = describe(item)
+        lcd.text(item.rawValue,x,20,.big,align:.center)
+        lcd.icon(icon,x,71)
+        lcd.text(text,x,115,align:.center)
+        for (i,item) in items.enumerated() {
+            zone(.item,0,i > at ? 138 : 12,Lcd.width,i == at ? 126 : 0,item.rawValue,describe(item).text,act:.select(item))
+        }
+        scroll(at,items.count,&lcd)
+    }
     /// The line under the goose.
-    private func caption(_ lcd: inout Lcd) {
+    private func caption(_ lcd: inout Lcd) -> String {
         let s = c.state
         if s?.phase == "reading" {
             let part = s?.prompt.flatMap { total in s?.processed.map { min(1,Double($0)/Double(max(1,total))) } }
+            let text = part.map { "\(Int($0*20)*5)%" }
             lcd.box(12,45,62,6)
             if let part { lcd.fill(14,47,Lcd.nearest(58*part),2) }
-            lcd.text(part.map { "\(Int($0*20)*5)%" } ?? "–",Lcd.width-12,44,align:.right)
-            return
+            lcd.text(text ?? "–",Lcd.width-12,44,align:.right)
+            return text.map { "Read \($0)" } ?? "No progress yet"
         }
         if c.memoryLow {
             let text = "Memory is low", w = Lcd.Face.small.width(text)+6
             lcd.fill(Lcd.middle-(w+1)/2,43,w,10)
             lcd.text(text,Lcd.middle,44,align:.center,on:false)
-            return
+            return text
         }
         let text: String
         switch s?.phase {
@@ -687,9 +767,15 @@ final class Screens {
         case "generating" where s?.generated != nil: text = "\(grouped(s!.generated!)) tokens"
         case "loading": text = "Loading weights"
         case "sleeping": text = "Loads on demand"
-        default:
-            text = c.bb?.busy == true ? "Busy in bb" : s!.online ? "\(c.versionTag.name), \(engineName(s!.engine))" : "No model loaded"
+        default: text = c.bb?.busy == true ? "Busy in bb" : s!.online ? "\(s!.weights), \(engineName(s!.engine))" : "No model loaded"
         }
         lcd.text(text,Lcd.middle,44,align:.center)
+        return text
     }
+}
+
+private func flat(_ text: String) -> String { text.replacingOccurrences(of:"\n",with:" ") }
+private func limits(_ preset: String) -> String {
+    let limits = Preset(rawValue:preset)!.limits
+    return "\(tokens(limits.context)), reply \(tokens(limits.response))"
 }

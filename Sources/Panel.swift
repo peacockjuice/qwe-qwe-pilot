@@ -1,379 +1,329 @@
-import SwiftUI
 import AppKit
+import Combine
 
-let panelWidth: CGFloat = 460
-private let edge: CGFloat = 28
+/// The silver case around the display. The window has no other content and
+/// moves by the top strip.
+final class Panel: NSView {
+    static let size = NSSize(width:460,height:668)
+    private static let strip: CGFloat = 36, corner: CGFloat = 22
+    let glass: Glass
 
-@MainActor
-private final class MenuAction: NSObject {
-    var selection: Int?
-    @objc func select(_ item:NSMenuItem) { selection = item.tag }
-}
-
-private struct ValueRow: View {
-    let title, value, hint: String
-    var values: [String]
-    var pick: (Int)->Void
-    @State private var hover = false
-    var body: some View {
-        Button {
-            let picker = NSMenu(title:title)
-            let action = MenuAction()
-            for (index, text) in values.enumerated() {
-                let item = NSMenuItem(title:text,action:#selector(MenuAction.select(_:)),keyEquivalent:"")
-                item.target=action
-                item.tag=index
-                item.state = text == value ? .on : .off
-                picker.addItem(item)
-            }
-            var point = NSEvent.mouseLocation
-            if let frame = NSApp.keyWindow?.frame {
-                point.x = frame.maxX - max(picker.size.width,85) - edge + 10
-                if !frame.contains(point) { point.y = frame.midY }
-            }
-            picker.popUp(positioning:picker.items.first(where: { $0.state == .on }), at:point, in:nil)
-            if let i = action.selection { pick(i) }
-        } label: {
-            Row(title:title) { Value(text:value,symbol:"chevron.up.chevron.down",hover:hover) }.contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(hint).onHover { hover=$0 }.accessibilityLabel(title).accessibilityValue(value)
+    init(_ glass: Glass) {
+        self.glass = glass
+        super.init(frame:NSRect(origin:.zero,size:Self.size))
+        glass.setFrameOrigin(NSPoint(x:10,y:42))
+        addSubview(glass)
     }
-}
+    required init?(coder: NSCoder) { nil }
 
-/// What a row is set to, with the mark of what a click does.
-private struct Value: View {
-    let text, symbol: String
-    var quiet = false
-    let hover: Bool
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        let t = Theme.of(scheme)
-        HStack(spacing:8) {
-            Text(text).font(.system(size:13.5,weight:quiet ? .regular : .medium)).monospacedDigit()
-                .foregroundStyle(quiet && !hover ? t.quiet : t.text)
-            Image(systemName:symbol).font(.system(size:9.5,weight:.semibold))
-                .foregroundStyle(hover ? t.text : t.quiet).frame(width:10)
-        }
+    override var isFlipped: Bool { true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func mouseDown(with event: NSEvent) {
+        if convert(event.locationInWindow,from:nil).y < Self.strip { window?.performDrag(with:event) }
     }
-}
 
-private struct Numbers: View {
-    let key: WritableKeyPath<Profile,Int>
-    let options: [Int]
-    let title, hint: String
-    @Binding var profile: Profile
-    var auto: Bool
-    var body: some View {
-        let selected = profile[keyPath:key]
-        let items = Array(Set(options.map { $0*1024 } + [selected])).sorted()
-        ValueRow(title:title,value:tokens(selected),hint:hint,values:items.map(tokens)) { idx in
-            var p = profile
-            p[keyPath:key] = items[idx]
-            profile = auto ? p.automatic : p
+    override func draw(_ dirty: NSRect) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let theme = Theme.of(effectiveAppearance)
+        func round(_ r: CGRect, _ corner: CGFloat) -> CGPath { CGPath(roundedRect:r,cornerWidth:corner,cornerHeight:corner,transform:nil) }
+        func down(_ colors: [CGColor], _ stops: [CGFloat], _ r: CGRect) {
+            g.drawLinearGradient(gradient(colors,stops),start:CGPoint(x:0,y:r.minY),end:CGPoint(x:0,y:r.maxY),options:[])
+        }
+        g.addPath(round(bounds,Self.corner)); g.clip()
+        let silver = Theme.silver
+        down([silver[0],silver[1],silver[1],silver[2]],[0,0.3,0.7,1],bounds)
+        // A dark line around the case and the light on its upper edge.
+        g.setStrokeColor(paint(0,theme.edge))
+        g.addPath(round(bounds.insetBy(dx:0.5,dy:0.5),Self.corner-0.5)); g.strokePath()
+        g.setFillColor(paint(0xFFFFFF,theme.shine))
+        g.addRect(bounds); g.addPath(round(bounds.offsetBy(dx:0,dy:1),Self.corner)); g.fillPath(using:.evenOdd)
+        g.setFillColor(theme.shade)
+        g.fill(bounds)
+
+        // The slots of the speaker, in two arched rows.
+        g.setStrokeColor(paint(0x0B0E10,0.72))
+        g.setLineWidth(3.4)
+        g.setLineCap(.round)
+        for (x,y,w,h) in [(4,5.6,12,-2),(24,2.8,12,0),(44,3.6,12,2),(7,14.2,10,-1.7),(25,11.9,10,0),(43,12.5,10,1.7)] as [(CGFloat,CGFloat,CGFloat,CGFloat)] {
+            g.move(to:CGPoint(x:200+x,y:8.8+y)); g.addLine(to:CGPoint(x:200+x+w,y:8.8+y+h))
+        }
+        g.strokePath()
+
+        let rim = glass.frame.insetBy(dx:-6,dy:-6)
+        g.setFillColor(paint(0xFFFFFF,theme.lip))
+        g.addPath(round(rim.offsetBy(dx:0,dy:1),18)); g.fillPath()
+        g.addPath(round(rim,18)); g.clip()
+        down(theme.bezel,[0,0.6,1],rim)
+        // The inner shadow, 2 points down. Drawn as lines, because CGShadow
+        // counts in pixels and would differ between displays.
+        g.setLineWidth(1)
+        for i in -3..<6 {
+            let far = CGFloat(i)+0.5
+            g.setStrokeColor(paint(0,theme.depth*erfc(far/2.5/2.squareRoot())/2))
+            g.addPath(round(rim.offsetBy(dx:0,dy:2).insetBy(dx:far,dy:far),18-far)); g.strokePath()
         }
     }
 }
 
-struct Advanced: View {
-    @ObservedObject var c: Controller
-    @State var p: Profile
-    @State var automatic: Bool
-    @State private var confirmCopy = false
-    @State private var levelsToConfirm = [String:String]()
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismiss) private var dismiss
-    private var canCopy: Bool {
-        guard let bb = c.bb, bb.available, !c.pending, p == c.draft, automatic == c.auto else { return false }
-        return bb.levels.values.contains { $0 != (p.effort == "off" ? "none" : p.effort) }
-    }
-    private func note(_ text: String, trouble: Bool = false) -> some View {
-        Text(text).font(.system(size:12)).lineSpacing(1.5).padding(.top,10)
-            .foregroundStyle(trouble ? Theme.of(scheme).trouble : Theme.of(scheme).quiet)
-            .fixedSize(horizontal:false,vertical:true)
-    }
-    var body: some View {
-        let t = Theme.of(scheme)
-        VStack(alignment:.leading,spacing:0) {
-            Text("Advanced").font(.system(size:19,weight:.semibold)).padding(.bottom,10)
-            Row(title:"Automatic compaction settings") {
-                Switch(title:"Automatic compaction settings",isOn:automatic) {
-                    automatic.toggle()
-                    if automatic { p=p.automatic }
-                }
-            }.help("Choose a reserve based on the response limit and keep recent messages in full.")
-            Hairline()
-            VStack(spacing:0) {
-                Numbers(key:\.keep,options:[2,4,8,12,16,20,24,32,48,64,96,128],
-                        title:"Recent history",hint:"Approximate number of tokens kept verbatim during compaction.",
-                        profile:$p,auto:false)
-                Hairline()
-                Numbers(key:\.reserve,options:[8,12,16,20,24,28,32,40,48,64,80,96,128,160],
-                        title:"Reserved space",hint:"Pi starts summarizing before this much space remains.",
-                        profile:$p,auto:false)
-            }.disabled(automatic)
-            Hairline()
-            note(p.issue ?? "Pi summarizes older messages after \(tokens(p.context-p.reserve)) tokens and keeps about \(tokens(p.keep)) of recent history in full.",
-                 trouble:p.issue != nil)
-            Hairline().padding(.top,18)
-            ValueRow(title:"Pi default reasoning",value:levelName(p.effort),
-                     hint:"Used when a client does not choose a level. Reasoning uses part of the response budget.",
-                     values:["Off","Low","High","XHigh"]) {
-                p.effort = ["off","low","high","xhigh"][$0]
-            }
-            Hairline()
-            note("Choose reasoning in each bb chat. Switching profiles keeps those choices and the Pi default.")
-            if canCopy {
-                Button("Copy Pi Default to bb Chats…") {
-                    levelsToConfirm = c.bb?.levels ?? [:]
-                    confirmCopy = true
-                }.buttonStyle(PilotButton()).disabled(c.blocked).padding(.top,14)
-                    .help("Set the same level once for all available Qwen4 chats.")
-            }
-            HStack(spacing:8) {
-                Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(PilotButton()).keyboardShortcut(.cancelAction)
-                Button("Done") {
-                    c.clearFeedback()
-                    c.draft=p; c.auto=automatic
-                    dismiss()
-                }.buttonStyle(PilotButton(kind:.main)).keyboardShortcut(.defaultAction).disabled(p.issue != nil)
-            }.padding(.top,24)
-        }
-        .foregroundStyle(t.text).padding(.horizontal,edge).padding(.vertical,24).frame(width:420)
-        .background(t.body.ignoresSafeArea())
-        .alert("Set \(levelName(p.effort)) for all Qwen4 chats?",isPresented:$confirmCopy) {
-            Button("Copy Once") {
-                guard canCopy, !c.blocked else { return }
-                c.run("copyReasoning", expectedLevels:levelsToConfirm)
-                dismiss()
-            }.disabled(!canCopy || c.blocked)
-            Button("Cancel",role:.cancel) {}
-        } message: {
-            Text("This replaces the individual levels in \(levelsToConfirm.count) idle bb \(levelsToConfirm.count == 1 ? "chat" : "chats"). Future profile changes will keep each chat’s level.")
-        }
-    }
-}
-struct Panel: View {
-    @ObservedObject var c: Controller
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.scenePhase) private var scene
-    @State private var advanced=false
-    @State private var advancedHover=false
-    @State private var confirmStop=false
-    @State private var confirmRestart=false
-    var preview = false
+/// The display. A dot is 4 points and changes slowly, as liquid crystal does.
+/// There is no running clock: every beat sets the time of the next one, and
+/// when all is still or nobody can see the window, there is no next one.
+class Glass: NSView {
+    private static let dot: CGFloat = 4
+    let screens: Screens
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// The next beat, if one is due.
+    private(set) var alarm: (at: TimeInterval, timer: Timer)?
+    /// How dark each dot is now, from 0 to 1.
+    private(set) var level = [Double](repeating:0,count:Lcd.width*Lcd.height)
+    private var faded = -TimeInterval.infinity
+    private var watch: AnyCancellable?
+    private var stale = false
+    private var pressed: Screens.Act?
+    private var resting: NSPoint?
+    private var scrolled: Screens.Place?
 
-    // MARK: Header
+    init(_ screens: Screens) {
+        self.screens = screens
+        super.init(frame:NSRect(x:0,y:0,width:CGFloat(Lcd.width)*Self.dot,height:CGFloat(Lcd.height)*Self.dot))
+        // Published before the change, so the picture waits for the next turn.
+        watch = screens.c.objectWillChange.sink { [weak self] in MainActor.assumeIsolated { self?.soon() } }
+        addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseMoved,.activeInKeyWindow,.inVisibleRect],owner:self))
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(motion),
+            name:NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,object:nil)
+        motion()
+    }
+    required init?(coder: NSCoder) { nil }
 
-    private var failed: Bool { c.issue != nil || c.state?.phase == "error" }
-    private var honking: Bool { c.issue == nil && c.state?.online == true && c.state?.runningVersion == "uncensored" }
-    /// What the server really runs, not what is selected below.
-    private var loaded: String {
-        if c.issue != nil { return "The status could not be read" }
-        guard let s = c.state else { return "Looking for the server" }
-        return s.online ? "\(c.versionTag.name) weights on \(engineName(s.engine))" : "Nothing is loaded"
-    }
-    private var details: String {
-        guard let s = c.state, s.online else { return "Qwen4-35B-A3B in oQ4e" }
-        return "Qwen4-35B-A3B in oQ4e, \(tokens(s.actual ?? s.profile.context)) of context on the server"
-    }
-    private var toolbar: some View {
-        HStack(spacing:4) {
-            Spacer()
-            Button { Task { await c.refresh(force:true) } } label: {
-                Image(systemName:"arrow.clockwise").frame(width:28,height:24).contentShape(Rectangle())
-            }.help("Refresh status").accessibilityLabel("Refresh status").keyboardShortcut("r").disabled(c.working)
-            Menu {
-                Button("Restore Previous Settings…") { c.restore() }.disabled(c.state?.previous==nil)
-                if c.state?.online==false {
-                    Button("Save Only") { c.run("apply") }.disabled(c.blocked || !c.pending || c.draft.issue != nil)
-                }
-                Divider()
-                Button("Show Engine Logs") { c.openLogs() }
-                Button("Quit qwe-qwe pilot") { NSApp.terminate(nil) }.keyboardShortcut("q")
-            } label: { Image(systemName:"ellipsis").frame(width:28,height:24).contentShape(Rectangle()) }
-            .menuStyle(.button).menuIndicator(.hidden).fixedSize().disabled(c.working).accessibilityLabel("More")
-        }
-        .buttonStyle(.plain).font(.system(size:13,weight:.medium)).foregroundStyle(Paint.ivory.opacity(0.75))
-    }
-    private var title: some View {
-        HStack(spacing:14) {
-            Goose(honk:honking,bust:true).frame(width:66,height:50)
-            VStack(alignment:.leading,spacing:2) {
-                Text("Qwen4 35B").font(.system(size:23,weight:.semibold)).tracking(-0.3)
-                Text(loaded).font(.system(size:13))
-                    .foregroundStyle(c.versionTag.alert || c.issue != nil ? Paint.coral : honking ? Paint.brass : Paint.ivory.opacity(0.72))
-            }.lineLimit(1).help(details)
-            Spacer(minLength:0)
-            HStack(spacing:7) {
-                if c.working { ProgressView().controlSize(.small) }
-                Text(c.status).font(.system(size:13,weight:.medium))
-                    .foregroundStyle(failed ? Paint.coral : Paint.ivory.opacity(c.state?.online == true || c.working ? 1 : 0.62))
-            }.help(c.state?.phase == "sleeping" ? "The server is ready and will reload the model on demand." : c.status)
-        }
-    }
-    private func readout(_ title: String, _ value: String?, _ unit: String = "", trouble: Bool = false) -> some View {
-        VStack(alignment:.leading,spacing:3) {
-            HStack(alignment:.firstTextBaseline,spacing:5) {
-                Text(value ?? "–").font(.system(size:27,weight:.medium)).monospacedDigit().tracking(-0.5)
-                    .foregroundStyle(trouble ? Paint.coral : Paint.ivory)
-                if value != nil && !unit.isEmpty { Text(unit).font(.system(size:12.5)) }
-            }
-            Text(title).font(.system(size:11.5))
-        }
-        .foregroundStyle(Paint.ivory.opacity(0.62)).lineLimit(1).minimumScaleFactor(0.8)
-        .frame(maxWidth:.infinity,alignment:.leading).accessibilityElement(children:.combine)
-    }
-    private var readouts: some View {
-        let s = c.working || c.issue != nil ? nil : c.state
-        return HStack(spacing:0) {
-            readout("Speed",s?.speed.map { String(format:"%.1f",$0) },"tok/s")
-                .help("Server-reported generation speed averaged across requests.")
-            readout("Memory",s?.memory.map { String(format:"%.1f",$0/1073741824) },"GiB")
-                .help("Memory allocated by Splash or used by the loaded oMLX model.")
-            readout("Memory pressure",s?.pressure?.capitalized,trouble:s?.pressure != nil && s?.pressure?.lowercased() != "normal")
-                .help("System memory pressure. A dash means the server has no reading.")
-        }
-    }
-    private var header: some View {
-        VStack(alignment:.leading,spacing:0) {
-            title
-            readouts.padding(.top,24)
-        }
-        .foregroundStyle(Paint.ivory).padding(.horizontal,edge).padding(.top,14).padding(.bottom,24)
-        .background(Paint.racing)
-        // The buttons share the title bar with the window controls.
-        .overlay {
-            GeometryReader { g in
-                let bar = max(g.safeAreaInsets.top,28)
-                toolbar.padding(.trailing,12).frame(height:bar).offset(y:-g.safeAreaInsets.top)
-            }
-        }
-        .environment(\.colorScheme,.dark)
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    @objc private func motion() {
+        screens.calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        beat()
     }
 
-    // MARK: Settings
+    // MARK: Time
 
-    private var controls: some View {
-        let ready = c.state?.canSwitchVersion == true
-        let locked = c.working || c.state == nil
-        return VStack(spacing:0) {
-            Row(title:"Engine") {
-                Segments(items:[
-                    .init(title:"Splash",hint:"Splash with DFlash 2. Apply to switch servers.",selected:c.chosen=="splash") { c.chosen="splash"; c.clearFeedback() },
-                    .init(title:"oMLX",hint:"oMLX with multi-token prediction. Apply to switch servers.",selected:c.chosen=="omlx") { c.chosen="omlx"; c.clearFeedback() }
-                ]).frame(width:190)
-            }
-            Hairline()
-            Row(title:"Uncensored",note:ready || c.state == nil ? "Heretic v3 weights" : "Model files are not installed",height:54) {
-                Switch(title:"Uncensored model version",isOn:c.version == "uncensored",enabled:ready || c.state == nil,tint:Paint.hex(0xB08A42)) {
-                    c.version = c.version == "uncensored" ? "original" : "uncensored"
-                    c.clearFeedback()
-                }
-            }.help(ready ? "Load the Heretic v3 weights. Apply restarts the engine."
-                         : "Install the Heretic v3 files to enable this switch.")
-            Hairline()
-            Row(title:"Profile",note:c.draft.preset == nil ? "Custom limits" : nil) {
-                Segments(items:[
-                    .init(title:"Speed",hint:"64K context, 8K response",selected:c.draft.preset == .speed) { c.preset(.speed) },
-                    .init(title:"Balance",hint:"128K context, 16K response",selected:c.draft.preset == .balance) { c.preset(.balance) },
-                    .init(title:"Quality",hint:"Experimental: 128K context, 24K response",selected:c.draft.preset == .quality) { c.preset(.quality) }
-                ]).frame(width:252)
-            }
-            Hairline()
-            Numbers(key:\.context,options:[32,48,64,80,96,128,160,192,256,384,512,1024],title:"Context window",
-                    hint:"Capacity for instructions, chat, tools and output. Larger requests can take longer to read.",
-                    profile:$c.draft,auto:c.auto)
-            Hairline()
-            Numbers(key:\.response,options:[2,4,8,12,16,24,32,48,64,96,128],title:"Longest response",
-                    hint:"Upper limit per model call, including reasoning. Pi can reduce it near a full context.",
-                    profile:$c.draft,auto:c.auto)
-            Hairline()
-            Button { advanced=true } label: {
-                Row(title:"Advanced") {
-                    Value(text:c.auto ? "Automatic" : "Manual",symbol:"chevron.right",quiet:true,hover:advancedHover)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).onHover { advancedHover=$0 }.help("Adjust history, reserved space and the Pi default.")
+    private func soon() {
+        if stale { return }
+        stale = true
+        DispatchQueue.main.async { [weak self] in
+            self?.stale = false
+            self?.beat()
         }
-        .disabled(locked).opacity(locked ? 0.8 : 1)
-        .padding(.horizontal,edge).padding(.top,8)
+    }
+    /// Draws what has changed. Every key, click and report leads here, and so
+    /// does the alarm.
+    func beat() {
+        alarm?.timer.invalidate()
+        alarm = nil
+        guard window?.occlusionState.contains(.visible) == true else { return }
+        let now = clock()
+        screens.settle()
+        var next = screens.tick(now)
+        if fade(to:screens.draw().dots,now) { next = min(next ?? .infinity,faded+1/60) }
+        describe()
+        guard let next else { return }
+        let timer = Timer(timeInterval:next-now,repeats:false) { [weak self] _ in MainActor.assumeIsolated { self?.beat() } }
+        // Common modes: a menu or a drag of the window does not stop it.
+        RunLoop.main.add(timer,forMode:.common)
+        alarm = (next,timer)
+    }
+    /// A dot covers 55% of what is left in a sixtieth of a second. True while
+    /// some have not arrived.
+    private func fade(to dots: [Bool], _ now: TimeInterval) -> Bool {
+        let step = now >= faded+1/60
+        var moving = false, left = Lcd.width, top = Lcd.height, right = -1, bottom = -1
+        for i in dots.indices {
+            let goal = dots[i] ? 1.0 : 0, far = goal-level[i]
+            if far == 0 { continue }
+            if !step && !screens.calm { return true }
+            level[i] = screens.calm || abs(far) < 0.08 ? goal : level[i]+far*0.55
+            moving = moving || level[i] != goal
+            let x = i%Lcd.width, y = i/Lcd.width
+            (left,top,right,bottom) = (min(left,x),min(top,y),max(right,x),max(bottom,y))
+        }
+        if right >= 0 {
+            faded = now
+            // A shadow reaches 2 points into the next dot.
+            setNeedsDisplay(NSRect(x:CGFloat(left)*Self.dot,y:CGFloat(top)*Self.dot,
+                                   width:CGFloat(right-left+1)*Self.dot+2,height:CGFloat(bottom-top+1)*Self.dot+2))
+        }
+        return moving
     }
 
-    // MARK: Footer
+    // MARK: Drawing
 
-    private var footer: some View {
-        let t = Theme.of(scheme)
-        let trouble = c.issue != nil || c.lastError != nil || c.draft.issue != nil
-            || (c.versionTag.alert && !c.working && c.state?.busy != true)
-        return VStack(alignment:.leading,spacing:12) {
-            HStack {
-                Text(c.bbCaption).lineLimit(1)
-                    .foregroundStyle(c.retryReload || c.bb?.available == false ? t.trouble : t.quiet)
-                    .help("bb uses updated limits on the next turn. Each Qwen4 chat keeps its own settings.")
-                Spacer()
-                if c.retryReload {
-                    Button("Reload Limits") { c.run("reload") }.disabled(c.blocked || c.pending)
-                } else if c.state?.previous != nil {
-                    Button("Restore previous") { c.restore() }.disabled(c.working)
-                        .help("Load the previous profile for review. Apply to restore it.")
-                }
-            }.font(.system(size:12)).buttonStyle(PilotButton(kind:.link))
-            if let hint = c.helper {
-                Text(hint).font(.system(size:12)).foregroundStyle(trouble ? t.trouble : t.text)
-                    .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+    override func draw(_ dirty: NSRect) {
+        // macOS may ask for more than the view has.
+        let dirty = dirty.intersection(bounds)
+        guard let g = NSGraphicsContext.current?.cgContext, !dirty.isEmpty else { return }
+        let theme = Theme.of(effectiveAppearance), dot = Self.dot
+        g.addPath(CGPath(roundedRect:bounds,cornerWidth:12,cornerHeight:12,transform:nil)); g.clip()
+        g.drawLinearGradient(gradient(theme.paper,[0,1]),start:.zero,end:CGPoint(x:0,y:bounds.maxY),options:[])
+        var unlit = [CGRect](), lit = [Double:[CGRect]]()
+        for y in max(0,Int(dirty.minY/dot)-1)..<min(Lcd.height,Int(dirty.maxY/dot)+1) {
+            for x in max(0,Int(dirty.minX/dot)-1)..<min(Lcd.width,Int(dirty.maxX/dot)+1) {
+                let v = level[y*Lcd.width+x], at = CGPoint(x:CGFloat(x)*dot,y:CGFloat(y)*dot)
+                if v > 0.03 { lit[v,default:[]].append(CGRect(origin:at,size:CGSize(width:theme.dot,height:theme.dot))) }
+                else { unlit.append(CGRect(origin:at,size:CGSize(width:3.5,height:3.5))) }
             }
-            HStack(spacing:8) {
-                if c.state?.online == true || c.state?.engine == "standby" {
-                    Button("Stop") { confirmStop=true }.disabled(c.blocked)
-                        .help("Stop the local server and release its memory.")
-                    Button("Restart") { confirmRestart=true }
-                        .disabled(c.blocked || c.pending || c.state?.online != true)
-                        .help("Restart the current engine with the saved settings.")
-                }
-                Spacer(minLength:0)
-                if c.editing {
-                    Button("Reset") { c.reset() }.buttonStyle(PilotButton(kind:.link)).disabled(c.working)
-                        .padding(.trailing,8).help("Discard edits and reload saved values.")
-                }
-                // Nothing to apply, nothing to press.
-                if c.state != nil && (c.pending || c.state?.online != true) {
-                    Button(c.mainTitle) { c.run(c.state?.online==true ? "apply":"start") }
-                        .buttonStyle(PilotButton(kind:.main)).keyboardShortcut(.defaultAction)
-                        .disabled(c.blocked || c.draft.issue != nil)
-                }
-            }.buttonStyle(PilotButton()).frame(height:30)
-        }.padding(.horizontal,edge).padding(.top,14).padding(.bottom,22)
+        }
+        g.setFillColor(theme.ink.copy(alpha:theme.unlit)!)
+        g.fill(unlit)
+        if theme.shadow > 0 {
+            for (v,dots) in lit {
+                g.setFillColor(theme.ink.copy(alpha:v*theme.shadow)!)
+                g.fill(dots.map { CGRect(x:$0.minX+1.5,y:$0.minY+2,width:3.75,height:3.75) })
+            }
+        }
+        for (v,dots) in lit {
+            g.setFillColor(theme.ink.copy(alpha:v*0.97)!)
+            g.fill(dots)
+        }
     }
 
-    var body: some View {
-        VStack(spacing:0) {
-            header
-            controls
-            footer
+    // MARK: Mouse and keys
+
+    private func act(_ event: NSEvent) -> (x: Int, y: Int, act: Screens.Act?) {
+        let p = convert(event.locationInWindow,from:nil), x = Int((p.x/Self.dot).rounded(.down)), y = Int((p.y/Self.dot).rounded(.down))
+        return (x,y,screens.act(x,y))
+    }
+    override func mouseDown(with event: NSEvent) { pressed = act(event).act }
+    /// A click begins and ends on the same thing.
+    override func mouseUp(with event: NSEvent) {
+        let (x,y,act) = act(event)
+        if let act, act == pressed {
+            screens.click(x,y,count:event.clickCount)
+            beat()
         }
-        .frame(width:panelWidth)
-        .background {
-            VStack(spacing:0) { Paint.racing.frame(height:120); Theme.of(scheme).body }.ignoresSafeArea()
+        pressed = nil
+    }
+    override func mouseMoved(with event: NSEvent) {
+        // Only a mouse that moves: AppKit can repeat the last place on its own.
+        if event.locationInWindow == resting { return }
+        resting = event.locationInWindow
+        let (x,y,_) = act(event)
+        screens.hover(x,y)
+        beat()
+    }
+    override func scrollWheel(with event: NSEvent) {
+        // The rest of a flick must not move the list that it has opened.
+        if event.momentumPhase.isEmpty { scrolled = screens.place }
+        guard scrolled == screens.place else { return }
+        let up = event.scrollingDeltaY
+        // Up is positive here. A wheel reports fractions, but a notch is a notch.
+        screens.wheel(event.hasPreciseScrollingDeltas ? -up : up > 0 ? -24 : up < 0 ? 24 : 0,at:event.timestamp)
+        beat()
+    }
+    override func keyDown(with event: NSEvent) { if !press(event) { super.keyDown(with:event) } }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        event.modifierFlags.contains(.command) && press(event) || super.performKeyEquivalent(with:event)
+    }
+    private func press(_ event: NSEvent) -> Bool {
+        let button: Screens.Button
+        switch (event.modifierFlags.intersection([.command,.control,.option,.shift]),event.keyCode) {
+        case ([],126): button = .up
+        case ([],125): button = .down
+        case ([],123): button = .left
+        case ([],124): button = .right
+        case ([],36), ([],76): button = .enter
+        case (.command,36), (.command,76): button = .main
+        case ([],53): button = .back
+        default: return false
         }
-        .sheet(isPresented:$advanced) { Advanced(c:c,p:c.draft,automatic:c.auto) }
-        .alert("Stop the server?",isPresented:$confirmStop) {
-            Button("Stop",role:.destructive) { c.run("stop") }
-            Button("Cancel",role:.cancel) {}
-        } message: { Text("This unloads the model. Your settings and chat history are kept.") }
-        .alert("Restart the server?",isPresented:$confirmRestart) {
-            Button("Restart") { c.run("restart") }
-            Button("Cancel",role:.cancel) {}
-        } message: { Text("The local endpoint will be unavailable during startup.") }
-        .onChange(of:c.draft) { _,_ in if c.editing { c.clearFeedback() } }
-        .task(id:scene) {
-            guard !preview else { return }
-            await c.refresh(force:true)
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds:scene == .active ? 2_500_000_000 : 10_000_000_000)
-                if !Task.isCancelled && NSApp.windows.contains(where: { $0.isVisible && $0.identifier?.rawValue.contains("pilot") == true || $0.isKeyWindow }) {
-                    await c.refresh()
-                }
+        screens.press(button,held:event.isARepeat)
+        beat()
+        return true
+    }
+
+    // MARK: What the picture says
+
+    private var zones = [Screens.Zone]()
+    private var elements = [Element]()
+    private var cursor: Element?
+    private var place: Screens.Place?
+    /// Where a tooltip can show, and where the pointer is a hand.
+    private var tips = [NSRect](), hands = [NSRect]()
+
+    private func frame(_ zone: Screens.Zone) -> NSRect {
+        NSRect(x:CGFloat(zone.x)*Self.dot,y:CGFloat(zone.y)*Self.dot,width:CGFloat(zone.width)*Self.dot,height:CGFloat(zone.height)*Self.dot)
+    }
+    /// Tells the tooltips, the pointer and VoiceOver about the new picture.
+    private func describe() {
+        if zones != screens.zones {
+            zones = screens.zones
+            let seen = zones.filter { $0.height > 0 }
+            let tips = seen.filter { !$0.help.isEmpty }.map(frame), hands = seen.filter { $0.act != nil }.map(frame)
+            // Only when they move: a tooltip on the screen would go away.
+            if tips != self.tips {
+                removeAllToolTips()
+                for tip in tips { addToolTip(tip,owner:self,userData:nil) }
+            }
+            if hands != self.hands { window?.invalidateCursorRects(for:self) }
+            (self.tips,self.hands) = (tips,hands)
+            // An element that stays is the same object, so VoiceOver stays on it.
+            elements = zones.filter { $0.role != .arrow }.map { zone in
+                let element = elements.first { $0.zone.isSame(as:zone) } ?? Element(self)
+                if element.zone.value != zone.value { NSAccessibility.post(element:element,notification:.valueChanged) }
+                element.zone = zone
+                return element
+            }
+        }
+        if place != screens.place {
+            // Nothing to say about the first screen: VoiceOver reads the new window.
+            if place != nil { screens.c.bridge.announce(elements.filter { [.title,.message].contains($0.zone.role) }.map(\.text).joined(separator:". ")) }
+            place = screens.place
+            NSAccessibility.post(element:self,notification:.layoutChanged)
+        }
+        let now = accessibilityFocusedUIElement as? Element
+        if let now, now !== cursor { NSAccessibility.post(element:now,notification:.focusedUIElementChanged) }
+        cursor = now
+    }
+    override func resetCursorRects() { for hand in hands { addCursorRect(hand,cursor:.pointingHand) } }
+    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
+        let x = Int(point.x/Self.dot), y = Int(point.y/Self.dot)
+        return zones.last { $0.holds(x,y) && !$0.help.isEmpty }?.help ?? ""
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Display" }
+    override func accessibilityChildren() -> [Any]? { elements }
+    override var accessibilityFocusedUIElement: Any? { elements.first { $0.zone.act != nil && $0.zone.act == screens.aim } }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { elements.last { $0.accessibilityFrame().contains(point) } ?? self }
+
+    /// A part of the picture for VoiceOver.
+    final class Element: NSAccessibilityElement {
+        private weak var glass: Glass?
+        fileprivate(set) var zone = Screens.Zone(role:.title,x:0,y:0,width:0,height:0)
+        fileprivate init(_ glass: Glass) { self.glass = glass; super.init() }
+
+        /// What to say about a title or a message.
+        fileprivate var text: String { zone.value.isEmpty ? zone.name : zone.value }
+
+        override func accessibilityParent() -> Any? { glass }
+        override func accessibilityFrame() -> NSRect { glass.map { NSAccessibility.screenRect(fromView:$0,rect:$0.frame(zone)) } ?? .zero }
+        override func accessibilityRole() -> NSAccessibility.Role? {
+            switch zone.role {
+            case .title, .message: return .staticText
+            case .scale: return .levelIndicator
+            case .row: return .popUpButton
+            case .option: return .radioButton
+            case .item, .key, .arrow: return .button
+            }
+        }
+        override func accessibilityLabel() -> String? { zone.name }
+        override func accessibilityValue() -> Any? { zone.value.isEmpty ? nil : zone.value }
+        override func accessibilityHelp() -> String? { zone.help.isEmpty ? nil : zone.help }
+        override func isAccessibilityEnabled() -> Bool { true }
+        override func accessibilityPerformPress() -> Bool {
+            MainActor.assumeIsolated {
+                guard let glass, let act = zone.act else { return false }
+                glass.screens.perform(act)
+                glass.beat()
+                return true
             }
         }
     }
