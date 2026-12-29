@@ -12,6 +12,6 @@ import AppKit
             } }
             return
         }
-        Showcase.run()
+        if arguments.contains("--readme") { Showcase.readme() } else { Showcase.run() }
     }
 }

@@ -37,6 +37,11 @@ final class Spy: Glass {
     }
     /// Lets the picture follow a report: it waits for the next turn of the loop.
     func turn() { for _ in 0..<3 { RunLoop.main.run(mode:.default,before:Date().addingTimeInterval(0.002)) } }
+    /// What the helper says now, drawn at once.
+    func report(_ report: Snapshot, at time: TimeInterval = 0) {
+        rig.c.receive(report.settled,at:Date(timeIntervalSinceReferenceDate:time))
+        glass.beat()
+    }
     /// Whether something was drawn since the last question.
     func drew() -> Bool { defer { glass.dirty = [] }; return !glass.dirty.isEmpty }
 
@@ -103,13 +108,13 @@ final class Spy: Glass {
     // MARK: Pictures
 
     /// The window with its buttons, the same on every display and without one.
-    func picture(dark: Bool, scale: Int) -> NSBitmapImageRep {
+    func picture(dark: Bool, scale: Double) -> NSBitmapImageRep {
         window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
         return Booth.picture(of:window.contentView!.superview!,scale)
     }
-    static func picture(of view: NSView, _ scale: Int) -> NSBitmapImageRep {
+    static func picture(of view: NSView, _ scale: Double) -> NSBitmapImageRep {
         let size = view.bounds.size
-        let rep = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:Int(size.width)*scale,pixelsHigh:Int(size.height)*scale,bitsPerSample:8,
+        let rep = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:Int(size.width*scale),pixelsHigh:Int(size.height*scale),bitsPerSample:8,
                                    samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
         rep.size = size
         view.cacheDisplay(in:view.bounds,to:rep)

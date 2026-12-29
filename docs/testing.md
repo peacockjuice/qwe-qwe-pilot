@@ -4,14 +4,18 @@ title: "Checks before a release"
 description: "Which tests to run, what they do not show, how to compare versions, and how to check the engines, long context and bb."
 tags: [qwe-qwe-pilot, testing, acceptance, bb, pi]
 sources:
-  - resource: "qwe-qwe pilot 1.1, Tests/test_pilot.py"
-  - resource: "qwe-qwe pilot 1.1, Tests/test_install.py"
-  - resource: "qwe-qwe pilot 1.1, Tests/Render.swift"
-  - resource: "qwe-qwe pilot 1.1, Tests/live.py"
-  - resource: "qwe-qwe pilot 1.1, Tests/long-context.mjs"
+  - resource: "qwe-qwe pilot 1.2, Tests/test_pilot.py"
+  - resource: "qwe-qwe pilot 1.2, Tests/test_install.py"
+  - resource: "qwe-qwe pilot 1.2, Tests/Render.swift"
+  - resource: "qwe-qwe pilot 1.2, Tests/Checks.swift"
+  - resource: "qwe-qwe pilot 1.2, Tests/Window.swift"
+  - resource: "qwe-qwe pilot 1.2, Tests/Scenes.swift"
+  - resource: "qwe-qwe pilot 1.2, Tests/Showcase.swift"
+  - resource: "qwe-qwe pilot 1.2, Tests/live.py"
+  - resource: "qwe-qwe pilot 1.2, Tests/long-context.mjs"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T12:18:00Z"
+  at: "2026-12-29T14:30:04Z"
 ---
 
 # Checks before a release
@@ -28,16 +32,23 @@ build/Render --test
 
 - **Python** checks settings in temporary files, rollback, protection of a busy server, and work with a simulated bb. Separate suites cover the [model version](./model-versions.md): writing the version file while the engine is stopped, restarting when the version changes, going back after a failure to the version that was running, and editing the oMLX settings without exposing the key. Another suite starts a real process with a space in its path and reads its arguments the same way the panel reads them from Splash. The tests passed if you see `OK`.
 - **Installer** runs `install.py` in a temporary home folder, with a tiny signed app in place of the build. It checks a first install, an update with its backup, the return to the previous state after a late failure, and the stop before any change when the `Qwen Switch` folder or the build is missing. It takes about half a minute. The tests passed if you see `OK`.
-- **Swift** checks three profiles with four reasoning levels, manual limits, reset, the pending reload flag and the Uncensored switch. This includes a mismatch with the version that is really running, and a damaged version file that must leave the panel usable. The tests passed if you see `PASS`. After you edit Swift code, [rebuild the project](./build-and-install.md) first.
+- **Swift** runs the real panel in a window that is never shown, with `Desk` in place of the Python helper. It walks through dozens of situations and checks every key, click and text, the commands sent to the helper, the tooltips, VoiceOver, the menus, how often the server is read, and that a still window draws nothing. It takes about half a minute. The tests passed if you see `PASS`. After you edit Swift code, [rebuild the project](./build-and-install.md) first.
 
-Without arguments, `build/Render` saves snapshots of the window states to `build`: from normal work to loading, an error and a version mismatch, and also the Advanced window. The main states are in both the light and dark themes, the others in one. The readings on them are sample values. `build/Render --readme` creates the README images: it composes them from the same panel and puts them in `docs/images`.
+`build/Render` has three more modes:
+
+| Command | What it writes |
+| --- | --- |
+| `build/Render` | Snapshots of the window to `build`: 17 states in both themes, and **Ready** also at 1x. The readings on them are sample values. |
+| `build/Render --dots <folder>` | 42 screens as text, a character for a dot. Run it before and after a change to see which dots moved. |
+| `build/Render --readme` | The README animations to `docs/images`. Two runs give the same files, so run it after a visible change and commit what differs. Keep each file under 400 KB. |
 
 ### What these checks do not show
 
 - **Stubs hide bugs.** 55 tests passed even though Splash would not have started because of a space in the path. Test the code that reads processes and engine responses against a real process. A test for a fixed bug must fail on the old code.
-- **Snapshots do not test clicks.** The states in `Tests/Render.swift` are set by hand. Set the fields the way `pilot.py` does: when the versions differ, it also turns on `drift`, and without it the snapshot has no main button.
+- **The states are set by hand.** `Desk` and the situations in `Tests/Scenes.swift` answer the way `pilot.py` does. When you change `pilot.py`, change them too: when the versions differ, for example, it also turns on `drift`.
+- **The live speed has not been checked on a real server.** The [speed during an answer](./diagnostics.md) comes from how the count of generated tokens grows between two readings, and the tests make up that count. If a real server does not update it during an answer, the panel shows the average.
+- **Nobody looks at the window.** The tests do not show how it looks on a display, how a real trackpad feels or what VoiceOver says aloud. After a visible change, open the app and look.
 - **The installer tests never open an app.** They do not show that an update quits the running panel, and the late failure in them is simulated. Check the quit by hand: run `install.py` again while the panel is open.
-- **The README images depend on the header height.** If the header height changes, adjust `settings` in `Tests/Showcase.swift`.
 
 ## Comparing versions and engines
 
@@ -46,7 +57,7 @@ Without arguments, `build/Render` saves snapshots of the window states to `build
 
 ## On a live Mac
 
-Both scripts use the local model. Run them one at a time, when the server and the chats are idle. They expect Splash, Balance and **Pi default reasoning** set to High at the start. If the current settings differ, note them, apply these through the panel, and put the old ones back at the end: the tests return only to the state they started from.
+Both scripts use the local model. Run them one at a time, when the server and the chats are idle. They expect Splash, Balance and **Reasoning** set to High at the start. If the current settings differ, note them, apply these through the panel, and put the old ones back at the end: the tests return only to the state they started from.
 
 ### Switching engines
 

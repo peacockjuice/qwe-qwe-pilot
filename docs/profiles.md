@@ -4,17 +4,17 @@ title: "Profiles and response limits"
 description: "How to choose Speed, Balance or Quality, and how much room each one leaves for the conversation."
 tags: [qwe-qwe-pilot, profiles, context, max-tokens]
 sources:
-  - resource: "qwe-qwe pilot 1.1, Sources/State.swift"
-  - resource: "qwe-qwe pilot 1.1, Sources/Panel.swift"
-  - resource: "qwe-qwe pilot 1.1, Tests/Render.swift"
+  - resource: "qwe-qwe pilot 1.2, Sources/State.swift"
+  - resource: "qwe-qwe pilot 1.2, Sources/Screens.swift"
+  - resource: "qwe-qwe pilot 1.2, Tests/Checks.swift"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T11:26:22Z"
+  at: "2026-12-29T14:30:04Z"
 ---
 
 # Profiles and response limits
 
-**Context window** limits the instructions, messages, tool results and response taken together. **Longest response** limits a single model call, including its reasoning. A multi-step task can take several such calls.
+**Context** limits the instructions, messages, tool results and response taken together. **Response** limits a single model call, including its reasoning. A multi-step task can take several such calls.
 
 ## Choose by task
 
@@ -30,8 +30,8 @@ Here 1K is 1,024 tokens. The thresholds follow [Pi's compaction rules](./compact
 
 ## Your own limits
 
-Click **Context window** or **Longest response** and choose a value. If your combination of limits, history and reserve matches none of the three profiles, **Custom limits** appears. Check the main button and apply the changes.
+Choose a value in the **Context** or **Response** row. If your combination of limits, history and reserve matches none of the three profiles, **Profile** shows **Custom**. Then [apply the edits](./quick-start.md): the question on the screen says whether the server restarts.
 
-When you choose a ready-made profile, the panel goes back to calculating the history and reserve automatically. To keep manual values, choose the profile first, then open **Advanced**.
+When you choose a ready-made profile, the panel goes back to calculating the history and reserve automatically. To keep [manual values](./compaction.md), choose the profile first, then open **Advanced**.
 
-The menus go up to 1M of context and a 128K response. Before you raise the limits, check the [memory pressure on your Mac](./diagnostics.md) with a typical request.
+The lists go up to 1M of context and a 128K response. Before you raise the limits, check the [memory pressure on your Mac](./diagnostics.md) with a typical request.

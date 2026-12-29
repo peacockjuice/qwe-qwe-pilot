@@ -1,6 +1,6 @@
 # qwe-qwe pilot
 
-A macOS panel, in SwiftUI and Python, that manages a local Qwen4. Start from [docs/index.md](docs/index.md): it lists the guide for each topic.
+A macOS panel, in AppKit and Python, that manages a local Qwen4. Start from [docs/index.md](docs/index.md): it lists the guide for each topic.
 
 This repo is public. Commit with the owner's GitHub noreply address: a fresh clone does not set it. Keep keys and personal paths out of files and commits.
 

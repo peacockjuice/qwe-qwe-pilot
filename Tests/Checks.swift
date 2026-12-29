@@ -244,7 +244,7 @@ import Combine
 
     // MARK: Functions
 
-    /// What the helper gets, by 1.1 rules: the state the owner saw and the edits.
+    /// What the helper gets: the state the owner saw and the edits.
     private static func check(_ change: Change?, _ action: String, _ rig: Rig, _ before: Snapshot, _ name: String,
                               engine: String? = nil, version: String? = nil, profile: Profile? = nil, levels: [String:String]? = nil) {
         guard let change else { expect(false,"\(name): nothing was sent"); return }

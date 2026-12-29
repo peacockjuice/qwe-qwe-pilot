@@ -1,17 +1,19 @@
 ---
 type: Reference
 title: "How qwe-qwe pilot works"
-description: "How SwiftUI, Python and the engines exchange data, and where the settings are stored."
-tags: [qwe-qwe-pilot, architecture, swiftui, python, pi]
+description: "How the AppKit panel, Python and the engines exchange data, and where the settings are stored."
+tags: [qwe-qwe-pilot, architecture, appkit, python, pi]
 sources:
-  - resource: "qwe-qwe pilot 1.1, Sources/App.swift"
-  - resource: "qwe-qwe pilot 1.1, Sources/Panel.swift"
-  - resource: "qwe-qwe pilot 1.1, Sources/State.swift"
-  - resource: "qwe-qwe pilot 1.1, Sources/pilot.py"
-  - resource: "qwe-qwe pilot 1.1, Sources/engine.py"
+  - resource: "qwe-qwe pilot 1.2, Sources/Pilot.swift"
+  - resource: "qwe-qwe pilot 1.2, Sources/Panel.swift"
+  - resource: "qwe-qwe pilot 1.2, Sources/Screens.swift"
+  - resource: "qwe-qwe pilot 1.2, Sources/Lcd.swift"
+  - resource: "qwe-qwe pilot 1.2, Sources/State.swift"
+  - resource: "qwe-qwe pilot 1.2, Sources/pilot.py"
+  - resource: "qwe-qwe pilot 1.2, Sources/engine.py"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T11:49:30Z"
+  at: "2026-12-29T14:30:04Z"
 ---
 
 # How qwe-qwe pilot works
@@ -24,15 +26,29 @@ Source paths are relative to the project root.
 
 | File | Responsibility |
 | --- | --- |
-| `Sources/App.swift` | The window, the macOS menu, and protection against quitting while settings are changing |
-| `Sources/Panel.swift` | The window: header, lists of allowed values, Advanced and confirmations |
-| `Sources/Theme.swift` | Light and dark theme colors, rows, switches and buttons |
-| `Sources/Mark.swift` | The goose: app icon, window header and menu bar |
-| `Sources/State.swift` | Profiles, the reserve calculation, form state, and starting the Python process through `Bridge.call` |
+| `Sources/App.swift` | Only `main`. The tests have their own, so it stands alone |
+| `Sources/Pilot.swift` | The app: the window, the macOS menu, the menu bar item, how often the server is read, and protection against quitting while settings are changing |
+| `Sources/Panel.swift` | The silver case, and `Glass`: the display with its drawing, mouse, keyboard, tooltips and VoiceOver |
+| `Sources/Screens.swift` | Which screen is open, where the cursor is, and what every key and click does |
+| `Sources/Lcd.swift` | The dots: letters, icons, the goose and the snake |
+| `Sources/Theme.swift` | The colors of the light and dark themes |
+| `Sources/Mark.swift` | The goose outside the window: app icon and menu bar |
+| `Sources/State.swift` | Profiles, the reserve calculation, the edits, the live speed and the messages. `Bridge` holds everything outside the panel, and `Bridge.call` starts the Python process |
 | `Sources/pilot.py` | The `snapshot`, `bb` and `change` commands, parameter checks, writes and rollback |
 | `Sources/engine.py` | The port owner check, the local API, starting Splash through launchd and controlling oMLX through its CLI |
 
-The project owner chose how the window looks: no status dots, "·" separators, borders, gradients or icons in rows, apart from the chevrons. `Sources/Theme.swift` explains what the colors mean.
+The window is plain AppKit. So the tests can [drive the real panel](./testing.md) with mouse and keyboard events in a window that is never shown.
+
+There is no running clock. Every change of the picture sets the time of the next one, and a window that is still or that nobody can see sets none. The panel reads the server every 2.5 seconds in front and every 10 seconds behind other windows. A closed or minimized window reads nothing.
+
+## How the window looks
+
+The project owner chose the look. Keep to these rules when you change it:
+
+- The display is a one-bit screen of 110 by 154 dots. A dot is ink or paper. The only shades are the slow fade between the two and the soft shadow in the light theme.
+- Only what Return acts on is solid. A frame marks the key that Command-Return presses.
+- The dark theme swaps ink and paper and darkens the case. There is no backlight.
+- The letters, the icons and the goose are the project's own, drawn in `Sources/Lcd.swift`.
 
 ## Where the values are stored
 
@@ -50,7 +66,7 @@ The panel keeps the automatic calculation mode in the macOS user defaults under 
 
 ## How a change is applied
 
-1. SwiftUI sends Python a command with the profile and engine values it expects to find. The response comes back as JSON.
+1. The panel sends Python a command with the profile and engine values it expects to find. The response comes back as JSON.
 2. `change` takes `switch.lock`, compares the expected values with the current data, and checks whether the engine or any reachable Qwen4 chat is busy.
 3. `commit` checks the port owner and the server state, then changes the files that need it. If oMLX is running, the new limits can go through the local API. When the engine changes, the panel stops the previous one first.
 4. `verify` checks the model, version and context size of the running server. After a stop, it checks that the port is free. If something fails while a change is being applied, the code tries to bring back the original files, version and engine.

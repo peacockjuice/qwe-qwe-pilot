@@ -216,9 +216,9 @@ extension Checks {
         var ink = [Bool:[Int]](), paper = [Bool:[Int]]()
         for scale in [1,2] { for dark in [false,true] {
             let booth = Booth(.named("ready")), level = booth.glass.level
-            _ = booth.picture(dark:dark,scale:scale)
+            _ = booth.picture(dark:dark,scale:Double(scale))
             expect(booth.glass.level == level,"another theme changes the dots")
-            let rep = Booth.picture(of:booth.glass,scale), name = "\(dark ? "dark" : "light"), \(scale)x"
+            let rep = Booth.picture(of:booth.glass,Double(scale)), name = "\(dark ? "dark" : "light"), \(scale)x"
             func color(_ x: Int, _ y: Int) -> [Int] {
                 let p = rep.bitmapData!+y*rep.bytesPerRow+x*4
                 return (0..<3).map { Int(p[$0]) }
@@ -411,8 +411,8 @@ extension Checks {
         expect(idle.pilot.applicationShouldTerminate(NSApp) == .terminateNow && idle.desk.warned.isEmpty,"an idle panel does not quit")
     }
 
-    /// The rule of 1.1: at once, then often in front, seldom behind and never
-    /// when the window is closed.
+    /// At once, then often in front, seldom behind and never when the window is
+    /// closed.
     private static func polling() {
         let normal = Pilot(Glass(Screens(Controller(bridge:Desk().bridge))),in:Stand())
         expect(normal.pauses == (2.5,10),"the panel reads every \(normal.pauses) s")

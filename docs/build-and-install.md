@@ -4,13 +4,13 @@ title: "Build and install on a Mac"
 description: "What the build needs and where each part comes from, what an agent sandbox blocks, how to install or update the panel, and where to find the backup."
 tags: [qwe-qwe-pilot, macos, build, installation, backup]
 sources:
-  - resource: "qwe-qwe pilot 1.1, Info.plist"
-  - resource: "qwe-qwe pilot 1.1, build.sh"
-  - resource: "qwe-qwe pilot 1.1, install.py"
-  - resource: "qwe-qwe pilot 1.1, Sources/engine.py"
+  - resource: "qwe-qwe pilot 1.2, Info.plist"
+  - resource: "qwe-qwe pilot 1.2, build.sh"
+  - resource: "qwe-qwe pilot 1.2, install.py"
+  - resource: "qwe-qwe pilot 1.2, Sources/engine.py"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T12:18:00Z"
+  at: "2026-12-29T14:30:04Z"
 ---
 
 # Build and install on a Mac
@@ -21,7 +21,7 @@ The installer puts the panel on a Mac with Apple silicon, with or without an ear
 
 - The `~/Library/Application Support/Qwen Switch/` folder exists. It holds the Splash files and the model paths. The panel keeps the selected version and the settings of the `local.qwen-switch.splash` service there, and the installer writes the `qwen-switch` command there. Without this folder, the installer stops before it changes anything. Renaming the folder breaks startup.
 - Splash reads the weights from `Qwen Switch/models/Qwen4-35B-A3B-oQ4e-mtp`. This is a folder of links to the oMLX copy of the model, with the `tokenizer-compat` folder in it.
-- The Uncensored version needs the folders `~/.omlx/models-uncensored/Qwen4-35B-A3B-oQ4e-mtp` and `Qwen Switch/models-uncensored/Qwen4-35B-A3B-oQ4e-mtp`. Without them, the [switch](./model-versions.md) is disabled and the original version works as before. You can rebuild them with [one command](./model-versions.md).
+- The Uncensored version needs the folders `~/.omlx/models-uncensored/Qwen4-35B-A3B-oQ4e-mtp` and `Qwen Switch/models-uncensored/Qwen4-35B-A3B-oQ4e-mtp`. Without them, the **Uncensored** row shows [**No files**](./model-versions.md) and the original version works as before. You can rebuild them with [one command](./model-versions.md).
 - bb, Pi, oMLX and the local Qwen4 and DFlash 2 model files are installed. The oMLX command is `~/.omlx/bin/omlx`.
 - In the oMLX settings, the host is `127.0.0.1`, the port is `8000` and an API key is set. MTP is on and DFlash is off for this model.
 - The system `/usr/bin/python3`, Swift and the SDK at `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` are present. The build script and the installer both use this SDK path.
@@ -43,7 +43,7 @@ These are the parts of a working setup. The installer adds none of them.
 | DFlash 2 draft model | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2), Apache-2.0 | It goes in `Qwen Switch/models/Qwen4-35B-A3B-Dflash2`. |
 | Heretic v3 weights | [OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3), Apache-2.0 | Only for Uncensored. `build_uncensored.py` downloads what it needs from here. |
 
-The build uses the macOS 26.5 SDK because the macOS 27.3 SDK does not compile the panel when only the Command Line Tools are installed. In the newer SDK, SwiftUI makes `@State` a macro, and its plugin `SwiftUIMacros` is not in the Command Line Tools. A build with full Xcode has not been tried.
+`build.sh` pins the macOS 26.5 SDK. The code does not depend on it: on 2026-12-29 the panel also compiled with the macOS 27.3 SDK and the Command Line Tools alone, without warnings, and passed `build/Render --test`. That app was never opened. A newer SDK can change how macOS draws the window, so look at the app before you change the pin. A build with full Xcode has not been tried.
 
 ## Build
 
@@ -70,7 +70,7 @@ If a step fails after the replacement starts, the installer brings back what was
 /usr/bin/open "$HOME/Applications/qwe-qwe pilot.app"
 ```
 
-When the app opens, check the engine, the profile and the bb connection. You do not need to stop the server to update the panel.
+When the app opens, check the engine and the profile, and open **Menu → Chats** to check the bb connection. You do not need to stop the server to update the panel.
 
 ## The backup
 
