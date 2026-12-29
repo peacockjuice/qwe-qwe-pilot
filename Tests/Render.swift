@@ -87,8 +87,10 @@ import AppKit
             pilot.state?.version = "original"
             precondition(!pilot.versionChange && pilot.mainTitle == "Apply Changes")
             print("PASS · 12 preset and reasoning combinations, manual limits, reset, reload, the Uncensored switch and a damaged version file")
+            Checks.run()
             return
         }
+        if let i = cm.firstIndex(of:"--dots"), i+1 < cm.count { Shots.write(to:cm[i+1]); return }
         if cm.contains("--readme") { Showcase.run(); return }
         if cm.contains("--icon") {
             for n in [16,32,128,256,512] {

@@ -190,10 +190,7 @@ struct Panel: View {
                     Button("Save Only") { c.run("apply") }.disabled(c.blocked || !c.pending || c.draft.issue != nil)
                 }
                 Divider()
-                Button("Show Engine Logs") {
-                    let dir = c.state?.preferred == "omlx" ? ".omlx/logs" : "Library/Application Support/Qwen Switch/logs"
-                    NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(dir))
-                }
+                Button("Show Engine Logs") { c.openLogs() }
                 Button("Quit qwe-qwe pilot") { NSApp.terminate(nil) }.keyboardShortcut("q")
             } label: { Image(systemName:"ellipsis").frame(width:28,height:24).contentShape(Rectangle()) }
             .menuStyle(.button).menuIndicator(.hidden).fixedSize().disabled(c.working).accessibilityLabel("More")

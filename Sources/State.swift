@@ -7,6 +7,12 @@ func tokens(_ n: Int) -> String {
     if n % 1024 == 0 { return "\(n / 1024)K" }
     return n.formatted()
 }
+/// Three digits a group and a plain space, whatever the system language. The
+/// screen has no picture for the other spaces.
+func grouped(_ n: Int) -> String {
+    let digits = String(n)
+    return digits.enumerated().map { $0 > 0 && (digits.count-$0)%3 == 0 ? " \($1)" : "\($1)" }.joined()
+}
 func engineName(_ id: String) -> String { id == "omlx" ? "oMLX" : "Splash" }
 func levelName(_ level: String) -> String { level == "xhigh" ? "XHigh" : level.capitalized }
 
@@ -41,10 +47,16 @@ struct Profile: Codable, Equatable {
         p.keep = max(4096, min(context / 8, 16384, context - p.reserve - 8192))
         return p
     }
+    private var reserveShort: Bool { response + 4096 > reserve }
+    private var crowded: Bool { keep + reserve + 8192 > context }
     var issue: String? {
-        if response + 4096 > reserve { return "Reserve at least 4K more than the response limit." }
-        if keep + reserve + 8192 > context { return "Increase the context or reduce the response, history or reserve." }
+        if reserveShort { return "Reserve at least 4K more than the response limit." }
+        if crowded { return "Increase the context or reduce the response, history or reserve." }
         return nil
+    }
+    /// The same for the small screen.
+    var briefIssue: String? {
+        reserveShort ? "Reserve must beat Response by 4K." : crowded ? "These limits do not fit the context." : nil
     }
 }
 struct Snapshot: Codable {
@@ -108,7 +120,17 @@ struct PilotError: Error {
     init(_ string: String) { message = string }
 }
 
-enum Bridge {
+/// Everything the panel does outside its window. A test puts its own closures
+/// here, so it never starts the helper and never touches the saved settings.
+struct Bridge {
+    var snapshot: () async throws -> Snapshot = { try await Bridge.call("snapshot") }
+    var chats: () async throws -> Chats = { try await Bridge.call("bb") }
+    var change: (Change) async throws -> ResultNote = { try await Bridge.call("change",data:JSONEncoder().encode($0)) }
+    var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Automatic or manual sizing: the files do not tell, so the panel keeps it.
+    var sizing: () -> Bool = { UserDefaults.standard.object(forKey:"automaticSizing") as? Bool ?? true }
+    var saveSizing: (Bool) -> Void = { UserDefaults.standard.set($0,forKey:"automaticSizing") }
+
     static func call<T:Decodable>(_ command: String, data: Data? = nil) async throws -> T {
         try await Task.detached(priority: .utility) {
             guard let helper = Bundle.main.url(forResource:"pilot", withExtension:"py") else {
@@ -132,6 +154,36 @@ enum Bridge {
     }
 }
 
+/// The speed of the answer in progress: new tokens between two reads over the
+/// time between them. The helper gives no request number, so another prompt or
+/// a smaller count means another request. No speed also when the count stands.
+struct Pace {
+    private(set) var speed: Double?
+    private var last: (prompt: Int?, generated: Int, at: Date)?
+    mutating func read(_ s: Snapshot, at now: Date) {
+        guard s.phase == "generating", let generated = s.generated else { self = Pace(); return }
+        speed = nil
+        if let last, last.prompt == s.prompt, generated > last.generated, now > last.at {
+            speed = Double(generated-last.generated)/now.timeIntervalSince(last.at)
+        }
+        last = (s.prompt,generated,now)
+    }
+}
+
+/// Something to settle: the step that does it, three short lines about it, and
+/// the whole story. No step when Reset is the only way out.
+struct Matter {
+    /// The name of the key. `Switch`, `Load` and `Restart` stop a running
+    /// server, `Apply`, `Sync`, `Repair` and `Reload` leave it alone.
+    enum Step: String {
+        case start = "Start", stop = "Stop", swap = "Switch", load = "Load", restart = "Restart"
+        case apply = "Apply", sync = "Sync", repair = "Repair", reload = "Reload"
+    }
+    let step: Step?
+    let brief: String
+    var full: String? = nil
+}
+
 @MainActor
 final class Controller: ObservableObject {
     @Published var state: Snapshot?
@@ -146,19 +198,27 @@ final class Controller: ObservableObject {
     @Published var warning: String?
     @Published var lastError: String?
     @Published var conflict = false
-    @AppStorage("automaticSizing") private var savedAuto = true
+    /// A read the owner asked for is on its way.
+    @Published private(set) var retrying = false
+    private let bridge: Bridge
+    private var pace = Pace()
     private var nextBB = Date.distantPast
     private var reading = false
     private var checkingBB = false
     private var serial = 0
     private var first = true
+    init(bridge: Bridge = Bridge()) { self.bridge = bridge }
     private func savedSizing(_ profile: Profile) -> Bool {
-        savedAuto && profile == profile.automatic
+        bridge.sizing() && profile == profile.automatic
     }
+    /// Automatic or manual, as saved.
+    var savedAuto: Bool { state.map { savedSizing($0.profile) } ?? auto }
+    /// The version in force. With a damaged file it is the one that runs, as in
+    /// `change` of pilot.py.
+    var savedVersion: String { state?.version ?? state?.runningVersion ?? "original" }
     var editing: Bool {
         guard let state else { return false }
-        return state.profile != draft || state.preferred != chosen || version != (state.version ?? version)
-            || auto != savedSizing(state.profile)
+        return state.profile != draft || state.preferred != chosen || version != savedVersion || auto != savedAuto
     }
     var pending: Bool { editing || state?.drift == true || state?.versionError != nil }
     var versionChange: Bool {
@@ -178,13 +238,20 @@ final class Controller: ObservableObject {
     }
     var retryReload: Bool { state?.reloadPending == true && bb?.available == true }
     var working: Bool { !operation.isEmpty }
-    var blocked: Bool {
-        state == nil || issue != nil || working || state?.busy == true || bb?.busy == true
-    }
+    /// Qwen is busy: settings can be edited but not applied.
+    var held: Bool { state?.busy == true || bb?.busy == true }
+    var blocked: Bool { state == nil || issue != nil || working || held }
     var reloadRequired: Bool {
         state?.online == true && (chosen != state?.engine || versionChange ||
             (chosen == "splash" && draft.context != state?.actual))
     }
+    /// Whether applying stops the server: the conditions of `change` in pilot.py.
+    /// Unlike `reloadRequired`, a damaged version file alone is no reason.
+    var restarts: Bool {
+        guard let state, state.online else { return false }
+        return chosen != state.engine || loadsWeights || (chosen == "splash" && draft.context != state.actual)
+    }
+    private var loadsWeights: Bool { version != savedVersion || version != state?.runningVersion }
     var mainTitle: String {
         if state?.online != true { return pending ? "Save & Start" : "Start Server" }
         if chosen != state?.engine { return "Switch Engine" }
@@ -253,6 +320,101 @@ final class Controller: ObservableObject {
         if editing { return "These changes keep each bb chat’s settings." }
         return notice
     }
+    /// The one thing the home screen talks about, in the order of `helper`.
+    var matter: Matter? {
+        guard let state else { return nil }
+        if editing {
+            if conflict {
+                if draft.issue != nil { return Matter(step:nil,brief:"Settings changed\nelsewhere. Reset\nto see them.") }
+                return Matter(step:question.step,brief:restarts ? "Changed elsewhere.\nUse your edits?\nServer restarts."
+                                                              : "Settings changed\nelsewhere. Use\nyour edits?")
+            }
+            if let issue = draft.briefIssue { return Matter(step:nil,brief:issue) }
+            return question
+        }
+        // A broken server says so even when it also counts as busy.
+        return held && state.phase != "error" ? nil : trouble
+    }
+    /// What applying the edits does.
+    private var question: Matter {
+        guard let state, state.online else { return Matter(step:.start,brief:"Start with these\nsettings? Cmd-S\nonly saves them.") }
+        if chosen != state.engine {
+            return Matter(step:.swap,brief:"Switch to \(engineName(chosen))?\nAbout 15 s.\nChats are kept.")
+        }
+        if loadsWeights {
+            return Matter(step:.swap,brief:version == "uncensored" ? "Load Uncensored?\nFewer refusals.\nServer restarts."
+                                                                     : "Back to Original?\nServer restarts.\nChats are kept.")
+        }
+        if restarts { return Matter(step:.restart,brief:"Restart with new\nlimits?\nChats are kept.") }
+        if draft.preset == .quality && state.profile.preset != .quality {
+            return Matter(step:.apply,brief:"Experimental:\nreplies up to 24K.")
+        }
+        if draft.effort != state.profile.effort { return Matter(step:.apply,brief:"New Pi default?\nChats keep theirs.") }
+        return Matter(step:.apply,brief:"Apply new limits?\nNo restart.")
+    }
+    /// What needs the owner when nothing is edited. A fault comes first: with a
+    /// broken server the rest cannot be settled.
+    private var trouble: Matter? {
+        guard let state else { return nil }
+        let online = state.online, name = versionName(version)
+        if state.phase == "error" {
+            return Matter(step:.stop,brief:"The server\nreports a fault.",
+                          full:"The server reports a fault. Restart it from the menu, or read the logs.")
+        }
+        if let problem = state.versionError {
+            let step: Matter.Step = !online ? .start : !restarts ? .repair : loadsWeights ? .load : .restart
+            return Matter(step:step,brief:"The version file\nis damaged.\n"+(!online ? "Start repairs it." : restarts ? "Server restarts." : "No restart."),
+                          full:"\(problem) \(step.rawValue) writes \(name) to the file"+(restarts ? " and restarts the server." : "."))
+        }
+        if state.versionMismatch, let running = state.runningVersion {
+            return Matter(step:.load,brief:"\(versionName(running)) runs,\n\(name) is set.\nLoad restarts it.",
+                          full:"The server is running \(versionName(running)). Load \(name) to match your settings.")
+        }
+        if state.versionUnknown {
+            return Matter(step:.load,brief:"Unknown weights\non the server.\nLoad restarts it.",
+                          full:"The server loaded a model folder this app does not know. Load \(name) to replace it.")
+        }
+        if state.drift {
+            let brief = "Server and Pi\nlimits differ.\n", full = "The server and Pi limits differ. "
+            if !online { return Matter(step:.start,brief:brief+"Start applies it.",full:full+"Start puts the saved limits on both.") }
+            return restarts ? Matter(step:.restart,brief:brief+"Server restarts.",full:full+"Restart loads the saved limits.")
+                            : Matter(step:.sync,brief:brief+"No restart.",full:full+"Sync puts the saved limits on both.")
+        }
+        if retryReload {
+            let full = "bb still uses the old limits. "
+            return online ? Matter(step:.reload,brief:"bb needs the\nnew limits.",
+                                   full:full+"Reload sends the new ones, chats take them on the next turn.")
+                          : Matter(step:.start,brief:"bb needs the\nnew limits.\nStart sends them.",
+                                   full:full+"Start sends the new ones, chats take them on the next turn.")
+        }
+        return nil
+    }
+    /// Tokens per second for the screen, nil when there is nothing to show: the
+    /// answer in progress, otherwise the average of the server.
+    var speed: Double? {
+        guard let state, state.online, !["reading","loading","sleeping"].contains(state.phase) else { return nil }
+        return pace.speed ?? state.speed
+    }
+    /// Engine memory in GiB.
+    var memory: Double? { state?.online == true ? state?.memory.map { $0/1_073_741_824 } : nil }
+    var memoryLow: Bool { state?.online == true && state?.pressure.map { $0.lowercased() != "normal" } == true }
+    var canSave: Bool { state?.online == false && !blocked && pending && draft.issue == nil }
+    /// Only when it would change something.
+    var canRestore: Bool {
+        guard let state, issue == nil, let previous = state.previous else { return false }
+        return previous != state.profile || (state.previousEngine ?? state.preferred) != state.preferred
+            || (state.previousVersion ?? savedVersion) != savedVersion
+    }
+    /// The Pi default as bb names it.
+    var chatLevel: String { draft.effort == "off" ? "none" : draft.effort }
+    var canCopy: Bool {
+        guard let bb, bb.available, !pending, !blocked else { return false }
+        return bb.levels.values.contains { $0 != chatLevel }
+    }
+    func openLogs() {
+        let folder = state?.preferred == "omlx" ? ".omlx/logs" : "Library/Application Support/Qwen Switch/logs"
+        bridge.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(folder))
+    }
     func clearFeedback() { lastError=nil; notice=nil; warning=nil }
     func preset(_ value: Preset) {
         draft = draft.applying(value)
@@ -261,8 +423,8 @@ final class Controller: ObservableObject {
     }
     func reset() {
         if let state {
-            draft = state.profile; auto = savedSizing(state.profile); chosen = state.preferred
-            version = state.version ?? version
+            draft = state.profile; auto = savedAuto; chosen = state.preferred
+            version = savedVersion
         }
         clearFeedback()
         conflict = false
@@ -281,7 +443,7 @@ final class Controller: ObservableObject {
         guard !checkingBB, !working, force || Date() >= nextBB else { return }
         let id = serial
         checkingBB = true
-        let snapshot: Chats? = try? await Bridge.call("bb")
+        let snapshot = try? await bridge.chats()
         checkingBB = false
         if serial == id {
             bb = snapshot ?? Chats(available:false,levels:[:],busy:false)
@@ -290,67 +452,81 @@ final class Controller: ObservableObject {
     }
     func refresh(force: Bool=false) async {
         guard !working, !reading || force else { return }
+        await read(force:force)
+        Task { await refreshBB(force:force) }
+    }
+    /// `refresh` for a key: the key waits, so a second press starts nothing.
+    func retry() {
+        guard !retrying else { return }
+        retrying = true
+        Task {
+            await refresh(force:true)
+            retrying = false
+        }
+    }
+    private func read(force: Bool) async {
         if force { serial += 1 }
         let id = serial
         reading = true
         defer { if serial == id { reading = false } }
         do {
-            let report: Snapshot = try await Bridge.call("snapshot")
-            guard id == serial else { return }
-            let retain = editing && !first
-            if retain && (state?.profile != report.profile || state?.preferred != report.preferred
-                          || state?.version != report.version) {
-                conflict = true
-            }
-            state=report
-            issue=nil
-            if !retain {
-                draft = report.profile
-                chosen = report.preferred
-                version = report.version ?? report.runningVersion ?? "original"
-                auto = savedSizing(draft)
-            }
-            first=false
+            let report = try await bridge.snapshot()
+            if id == serial { receive(report) }
         } catch {
             if id == serial { issue = (error as? PilotError)?.message ?? "Cannot read the local settings. Refresh to retry." }
         }
-        Task { await refreshBB(force:force) }
+    }
+    /// Takes a report of the helper. The time it came gives the live speed.
+    func receive(_ report: Snapshot, at now: Date = Date()) {
+        let retain = editing && !first
+        if retain && (state?.profile != report.profile || state?.preferred != report.preferred
+                      || state?.version != report.version) {
+            conflict = true
+        }
+        pace.read(report,at:now)
+        state=report
+        issue=nil
+        if !retain {
+            conflict = false
+            draft = report.profile
+            chosen = report.preferred
+            version = savedVersion
+            auto = savedAuto
+        }
+        first=false
     }
     func run(_ action: String, expectedLevels: [String:String]? = nil) {
         guard let state, !blocked else { return }
         if action == "copyReasoning" && (pending || expectedLevels?.isEmpty != false) { return }
         if (action=="apply" || action=="start") && draft.issue != nil { return }
-        if version != (state.version ?? version) && !state.available.contains(version) {
+        if version != savedVersion && !state.available.contains(version) {
             lastError = "The files of \(versionName(version)) are missing on this Mac."
             return
         }
         let request = Change(action:action, engine:chosen, expectedEngine:state.engine, expected:state.profile,
                              profile:draft, expectedLevels:expectedLevels,
                              version:version, expectedVersion:state.version)
-        guard let data = try? JSONEncoder().encode(request) else { return }
         clearFeedback()
         serial += 1
         reading = false
         operation = ["start":"Starting","stop":"Stopping","copyReasoning":"Syncing","reload":"Syncing","restart":"Restarting"][action]
             ?? (versionChange ? "Switching" : reloadRequired ? "Reloading" : "Applying")
         Task {
-            var ok = false
             do {
-                let result: ResultNote = try await Bridge.call("change", data:data)
-                ok = true
+                let result = try await bridge.change(request)
                 if !result.warning.isEmpty { warning=result.warning }
+                conflict = false
+                first = action == "apply" || action == "start"
+                if first { bridge.saveSizing(auto) }
+                notice = ["start":"Server ready.","stop":"Server stopped.","restart":"Server restarted.",
+                          "copyReasoning":"bb chats updated.","reload":"bb will use the new limits on the next turn."][action] ?? "Settings applied."
             } catch {
                 lastError=(error as? PilotError)?.message ?? "No confirmation from the local helper. Refresh before retrying."
             }
+            // Still busy until the result is read: the old state would offer the same change again.
+            await read(force:true)
             operation = ""
-            if ok {
-                conflict = false
-                first = action == "apply" || action == "start"
-                if first { savedAuto = auto }
-                notice = ["start":"Server ready.","stop":"Server stopped.","restart":"Server restarted.",
-                          "copyReasoning":"bb chats updated.","reload":"bb will use the new limits on the next turn."][action] ?? "Settings applied."
-            }
-            await refresh(force:true)
+            await refreshBB(force:true)
         }
     }
 }
