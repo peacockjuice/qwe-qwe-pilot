@@ -11,7 +11,7 @@ sources:
   - resource: "qwe-qwe pilot 1.1, Tests/long-context.mjs"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T11:49:47Z"
+  at: "2026-12-29T12:18:00Z"
 ---
 
 # Checks before a release
@@ -36,7 +36,7 @@ Without arguments, `build/Render` saves snapshots of the window states to `build
 
 - **Stubs hide bugs.** 55 tests passed even though Splash would not have started because of a space in the path. Test the code that reads processes and engine responses against a real process. A test for a fixed bug must fail on the old code.
 - **Snapshots do not test clicks.** The states in `Tests/Render.swift` are set by hand. Set the fields the way `pilot.py` does: when the versions differ, it also turns on `drift`, and without it the snapshot has no main button.
-- **The installer tests never open an app.** They do not show that an update quits the running panel, and the late failure in them is simulated.
+- **The installer tests never open an app.** They do not show that an update quits the running panel, and the late failure in them is simulated. Check the quit by hand: run `install.py` again while the panel is open.
 - **The README images depend on the header height.** If the header height changes, adjust `settings` in `Tests/Showcase.swift`.
 
 ## Comparing versions and engines
@@ -46,7 +46,7 @@ Without arguments, `build/Render` saves snapshots of the window states to `build
 
 ## On a live Mac
 
-Both scripts use the local model. Run them one at a time, when the server and the chats are idle. They expect Splash, Balance and **Pi default reasoning** set to High at the start.
+Both scripts use the local model. Run them one at a time, when the server and the chats are idle. They expect Splash, Balance and **Pi default reasoning** set to High at the start. If the current settings differ, note them, apply these through the panel, and put the old ones back at the end: the tests return only to the state they started from.
 
 ### Switching engines
 
@@ -64,7 +64,7 @@ If the check succeeds, both engines answered, the three Pi and oMLX files have t
 node Tests/long-context.mjs --run-on-idle-mac
 ```
 
-The script uses the libraries of the installed Pi version and an artificial conversation kept in memory. It checks the answer to a request longer than 68,000 tokens, then crosses the compaction threshold. The script triggers the compaction itself and checks whether the model remembers the control values from both parts of the conversation. The expected output is `PASS`.
+The script uses the libraries of the installed Pi version and an artificial conversation kept in memory. It checks the answer to a request longer than 68,000 tokens, then crosses the compaction threshold. The script triggers the compaction itself and checks whether the model remembers the control values from both parts of the conversation. The expected output is `PASS`. If an answer does not match, read it before you blame the app: the wording varies between runs, and an ambiguous question once failed this test although the model remembered everything.
 
 ## A separate check through bb
 

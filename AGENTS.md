@@ -2,6 +2,8 @@
 
 A macOS panel, in SwiftUI and Python, that manages a local Qwen4. Start from [docs/index.md](docs/index.md): it lists the guide for each topic.
 
+This repo is public. Commit with the owner's GitHub noreply address: a fresh clone does not set it. Keep keys and personal paths out of files and commits.
+
 ## Checks
 
 ```sh
@@ -22,4 +24,5 @@ Ask before you run `install.py`, `Tests/live.py` or `Tests/long-context.mjs`. Th
 `docs/` is an [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) bundle in English. Each fact lives in one guide, and other places link to it.
 
 - When you add or change a guide, update its entry in `docs/index.md`: same title and same description as in the guide's frontmatter.
+- Check each label and behavior you describe against `Sources/`: the guides have drifted from the code before.
 - When you change what a guide says, set `generated` to yourself and the current UTC time.

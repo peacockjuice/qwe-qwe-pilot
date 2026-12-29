@@ -10,7 +10,7 @@ sources:
   - resource: "qwe-qwe pilot 1.1, Sources/engine.py"
 generated:
   by: "claude-code/claude-opus-5-6"
-  at: "2026-12-29T11:49:47Z"
+  at: "2026-12-29T12:18:00Z"
 ---
 
 # Build and install on a Mac
@@ -55,7 +55,7 @@ Run the commands from the project root. If one fails, stop and find the cause be
 
 The script creates `build/qwe-qwe pilot.app`, builds the icon and verifies the local signature. Before you install it, run the [checks that change no settings](./testing.md).
 
-**For agents.** In a sandbox, `swiftc`, `build/Render` and the tests work, but `iconutil`, launching the app, `ps`, the GPU, `gh` and `git push` do not. `build.sh` stops at the icon and leaves an unfinished app in `build`, and `gh` reports a failed login. Nothing is broken: ask to run the command outside the sandbox.
+**For agents.** In a sandbox, `swiftc`, `build/Render` and the tests work, but `iconutil`, launching the app, `ps`, the GPU, `gh` and `git push` do not. `build.sh` stops at the icon and leaves an unfinished app in `build`, and `gh` reports a failed login. Nothing is broken: ask to run the command outside the sandbox. macOS can refuse a window screenshot even there and ask the owner for access, so use the snapshots from `build/Render`.
 
 ## Install or update
 
