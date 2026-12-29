@@ -95,7 +95,7 @@ final class Screens {
     enum Side { case left, right }
     enum Button { case up, down, left, right, enter, main, back }
     enum Act: Equatable {
-        case row(Setting), step(Setting,Int), pick(Int), select, scroll(Int), details
+        case row(Setting), step(Setting,Int), pick(String), select(Item), scroll(Int), details
         /// A key acts only under the name it was painted with.
         case key(Side,String)
     }
@@ -110,7 +110,7 @@ final class Screens {
     private struct Note { let title: String; let icon: Lcd.Icon?; let text: String }
     /// `done` is the text after success. Without it the home screen opens.
     private struct Job { let title, text, time: String; let done: String? }
-    private enum Page { case home, advanced, list(Setting,Int), menu(Item), chats, ask(Consent), note(Note), work(Job) }
+    private enum Page { case home, advanced, list(Setting,String), menu(Item), chats, ask(Consent), note(Note), work(Job) }
     private struct Key { let name: String; let press: () -> Void }
     private struct Keys { var left: Key?; var right: Key?; var main: Side?; var hint: String? }
 
@@ -120,8 +120,10 @@ final class Screens {
     private let capacity: Double
     private var page = Page.home
     private var row = 0
-    /// The key the cursor is on. On the home screen nil means it is on a row.
-    private var foot: Side?
+    /// The key the cursor was put on, by its name.
+    private var foot: (side: Side, name: String)?
+    /// What Return and Command-Return do on the last picture.
+    private var painted: (enter: Act?, main: Act?)
     private var clicked: (place: Place, act: Act)?
     private var snake = Snake()
     private var clock: TimeInterval?
@@ -173,12 +175,12 @@ final class Screens {
     private func open(_ s: Setting) {
         if c.missing(s) { tell("Uncensored",.warning,"Uncensored is unavailable: its model files are missing.") }
         else if s == .advanced { go(.advanced); row = 0 }
-        else { go(.list(s,c.options(s).firstIndex(of:c.value(s)) ?? 0)) }
+        else { go(.list(s,c.value(s))) }
     }
-    private func choose(_ s: Setting, _ i: Int) {
+    /// Where an option stands. If a report took it away, the current value.
+    private func index(_ option: String, _ s: Setting) -> Int {
         let options = c.options(s)
-        c.set(s,to:options[min(i,options.count-1)])
-        show(s)
+        return options.firstIndex(of:option) ?? options.firstIndex(of:c.value(s)) ?? 0
     }
     private func step(_ s: Setting, _ n: Int) {
         if c.missing(s) { return }
@@ -202,10 +204,12 @@ final class Screens {
         case .home:
             guard place == .home else { return }
             // The keys are one more stop after the last row.
-            let rows = Setting.home.count, next = turn(foot == nil ? row : rows,rows+1)
-            if next == rows { foot = keys.main ?? (keys.left == nil ? .right : .left) } else { row = next; foot = nil }
+            let rows = Setting.home.count, next = turn(aimed == nil ? row : rows,rows+1)
+            if next == rows { rest(on:keys.main ?? (keys.left == nil ? .right : .left)) } else { row = next; foot = nil }
         case .advanced: row = turn(row,Setting.more.count)
-        case .list(let s,let i): page = .list(s,turn(i,c.options(s).count))
+        case .list(let s,let option):
+            let options = c.options(s)
+            page = .list(s,options[turn(index(option,s),options.count)])
         case .menu: page = .menu(items[turn(items.firstIndex(of:item)!,items.count)])
         default: break
         }
@@ -238,7 +242,7 @@ final class Screens {
     }
     private func agree(_ consent: Consent) {
         switch consent {
-        case .stop: launch("stop","Stopping",text:standby ? "Quitting oMLX" : "Freeing the memory",done:nil)
+        case .stop: launch("stop","Stopping",text:standby ? "Quitting the engine" : "Freeing the memory",done:nil)
         case .restart: launch("restart","Restarting",done:"\(engineName(c.chosen)) is running.")
         case .copy(let levels):
             guard c.canCopy else { home(); return }
@@ -249,9 +253,10 @@ final class Screens {
     func save() {
         if c.canSave { launch("apply","Saving",done:"Saved. The server stays off.") }
     }
-    /// Shows how a change ended. Only a new picture may do it: a key pressed
-    /// before that was meant for the old one.
-    private func finish() {
+    /// Shows how a change ended. It belongs right before a new picture, because
+    /// a key pressed earlier was meant for the old one. `draw` does not call it:
+    /// this changes the controller.
+    func settle() {
         guard case .work(let job) = page, !c.working else { return }
         if let error = c.lastError { tell("Error",.warning,error) }
         else if let warning = c.warning { tell("Check",.warning,warning) }
@@ -262,6 +267,7 @@ final class Screens {
 
     // MARK: Menu, questions and chats
 
+    /// The server is off, but the menu app of oMLX or the Splash service is not.
     private var standby: Bool { c.state?.engine == "standby" }
     private var items: [Item] {
         let online = c.state?.online == true, step = c.matter?.step
@@ -280,7 +286,7 @@ final class Screens {
     private func describe(_ item: Item) -> (icon: Lcd.Icon, text: String) {
         switch item {
         case .restart: return (.restart,"Same settings")
-        case .stop: return (.stop,standby ? "Quit oMLX too" : "Free the memory")
+        case .stop: return (.stop,standby ? "Quit the engine" : "Free the memory")
         case .restore: return (.restore,"Previous settings")
         case .chats:
             guard let bb = c.bb else { return (.chats,"Checking bb") }
@@ -303,7 +309,7 @@ final class Screens {
     }
     private func question(_ consent: Consent) -> String {
         switch consent {
-        case .stop where standby: return "Quit oMLX too?\nNo model is loaded.\nChats are kept."
+        case .stop where standby: return "Quit the engine?\nNo model is loaded.\nChats are kept."
         case .stop:
             let frees = c.memory.map { String(format:"Frees %.1f GiB.",$0) } ?? "Frees the memory."
             return "Stop the server?\n\(frees)\nChats are kept."
@@ -346,10 +352,8 @@ final class Screens {
             if c.held { return Keys(left:menu) }
             let usual: Matter.Step = c.state?.online == true ? .stop : .start
             return Keys(left:menu,right:next ?? Key(name:usual.rawValue) { self.take(usual) },main:(step ?? usual) == .stop ? nil : .right)
-        case .advanced:
-            return Keys(left:c.draft.issue == nil ? Key(name:"Done") { self.back() } : nil,right:back)
-        case .list(let s,let i): return Keys(left:Key(name:"Select") { self.choose(s,i) },right:back)
-        case .menu: return Keys(left:Key(name:"Select") { self.select(self.item) },right:back)
+        case .advanced: return Keys(right:back)
+        case .list, .menu: return Keys(left:Key(name:"Select") { self.enter() },right:back)
         case .chats:
             guard c.canCopy, let levels = c.bb?.levels else { return Keys(left:Key(name:"OK") { self.home() },main:.left) }
             return Keys(left:Key(name:"Copy") { self.go(.ask(.copy(levels))) },right:back,main:.left)
@@ -365,27 +369,35 @@ final class Screens {
         case .work(let job): return Keys(hint:job.time)
         }
     }
-    /// The key Return presses, painted solid. On a screen with rows it is nil
-    /// until the cursor leaves them. A question starts on Back.
+    private func key(_ side: Side) -> Key? { side == .left ? keys.left : keys.right }
+    private func rest(on side: Side) { if let key = key(side) { foot = (side,key.name) } }
+    /// The key Return presses, painted solid. The cursor stays on a key only
+    /// under the name it was put on: if a report turns Stop into Load, it is back
+    /// where the screen starts. That is a row, Back in a question, else the main key.
     private var aimed: Side? {
-        let keys = self.keys, side: Side?
+        if let foot, key(foot.side)?.name == foot.name { return foot.side }
         switch place {
-        case .home: side = foot
-        case .failed, .chats, .note: side = foot ?? keys.main
-        case .ask: side = foot ?? .right
-        default: side = nil
-        }
-        // If the server took the key away, the cursor goes to the other one.
-        switch side {
-        case .left where keys.left == nil: return keys.right == nil ? nil : .right
-        case .right where keys.right == nil: return keys.left == nil ? nil : .left
-        default: return side
+        case .failed, .chats, .note: return keys.main
+        case .ask: return .right
+        default: return nil
         }
     }
-    private func key(_ side: Side) -> Key? { side == .left ? keys.left : keys.right }
+    /// What Return acts on.
+    private var aim: Act? {
+        if let aimed { return named(aimed) }
+        switch page {
+        case .home: return place == .home ? .row(Setting.home[row]) : nil
+        case .advanced: return .row(Setting.more[row])
+        case .list(let s,let option): return .pick(c.options(s)[index(option,s)])
+        case .menu: return .select(item)
+        default: return nil
+        }
+    }
+    private func named(_ side: Side) -> Act? { key(side).map { .key(side,$0.name) } }
 
     /// `held` is the repeat of a key kept down: it moves the cursor, but it
-    /// never confirms or closes anything.
+    /// never confirms or closes anything. Return does only what the last picture
+    /// showed: a report can change a key just before it is pressed.
     func press(_ button: Button, held: Bool = false) {
         switch button {
         case .up: move(-1)
@@ -394,19 +406,16 @@ final class Screens {
         case .right: sideways(1)
         case _ where held: break
         case .back: back()
-        case .main: if case .home = page, let main = keys.main { key(main)?.press() }
-        case .enter:
-            if let aimed { key(aimed)?.press(); return }
-            switch page {
-            case .home: if place == .home && foot == nil { open(Setting.home[row]) }
-            case .advanced: open(Setting.more[row])
-            case .list, .menu: keys.left?.press()
-            default: break
-            }
+        case .main: if case .home = page, let main = keys.main.flatMap(named), main == painted.main { perform(main) }
+        case .enter: enter()
         }
     }
+    private func enter() {
+        guard let aim, aim == painted.enter else { return }
+        if case .row(let s) = aim { open(s) } else { perform(aim) }
+    }
     private func sideways(_ n: Int) {
-        if aimed != nil { if key(n < 0 ? .left : .right) != nil { foot = n < 0 ? .left : .right } }
+        if aimed != nil { rest(on:n < 0 ? .left : .right) }
         else if place == .home { step(Setting.home[row],n) }
         else if place == .advanced { step(Setting.more[row],n) }
     }
@@ -419,28 +428,33 @@ final class Screens {
         let act = zones.last { $0.holds(x,y) }?.act
         if count > 1 && (act != clicked?.act || place != clicked?.place) { return }
         clicked = act.map { (place,$0) }
+        if let act { perform(act) }
+    }
+    private func perform(_ act: Act) {
         switch act {
-        case nil: break
         case .row(let s):
-            aim(s)
+            stand(on:s)
             if c.missing(s) || s == .advanced || c.options(s).count != 2 { open(s) } else { step(s,1) }
-        case .step(let s,let n): aim(s); step(s,n)
-        case .pick(let i): if case .list(let s,_) = page { choose(s,i) }
-        case .select: select(item)
+        case .step(let s,let n): stand(on:s); step(s,n)
+        case .pick(let option):
+            guard case .list(let s,_) = page, c.options(s).contains(option) else { break }
+            c.set(s,to:option)
+            show(s)
+        case .select(let item): if items.contains(item) { select(item) }
         case .scroll(let n): move(n)
         case .key(let side,let name): if let key = key(side), key.name == name { key.press() }
         case .details: if let matter = c.matter { tell(matter.step == .stop ? "Error" : "Check",.warning,matter.full ?? matter.brief) }
         }
     }
-    private func aim(_ s: Setting) {
+    private func stand(on s: Setting) {
         if let i = (place == .home ? Setting.home : Setting.more).firstIndex(of:s) { row = i; foot = nil }
     }
     /// The cursor follows the mouse, except to a key that Return would not press.
     func hover(_ x: Int, _ y: Int) {
         switch zones.last(where:{ $0.holds(x,y) })?.act {
-        case .row(let s), .step(let s,_): aim(s)
-        case .pick(let i): if case .list(let s,_) = page { page = .list(s,i) }
-        case .key(let side,_): if aimed != nil || place == .home { foot = side }
+        case .row(let s), .step(let s,_): stand(on:s)
+        case .pick(let option): if case .list(let s,_) = page { page = .list(s,option) }
+        case .key(let side,let name): if aimed != nil || place == .home { foot = (side,name) }
         default: break
         }
     }
@@ -448,7 +462,7 @@ final class Screens {
     func wheel(_ delta: Double, at now: TimeInterval) {
         let i, count: Int
         switch page {
-        case .list(let s,let at): (i,count) = (at,c.options(s).count)
+        case .list(let s,let option): (i,count) = (index(option,s),c.options(s).count)
         case .menu: (i,count) = (items.firstIndex(of:item)!,items.count)
         default: return
         }
@@ -489,7 +503,6 @@ final class Screens {
     // MARK: Drawing
 
     func draw() -> Lcd {
-        finish()
         // Reduce Motion needs no ticks: the readings are shown as they are.
         if calm { (shown,blink,wink) = (readings,false,false) }
         zones = []
@@ -501,14 +514,14 @@ final class Screens {
             rows(Setting.more,14,&lcd)
             dotted(71,&lcd)
             lcd.paragraph(c.draft.briefIssue ?? "Pi sums up at \(size(c.draft.context-c.draft.reserve)),\nkeeps the last \(size(c.draft.keep)).",82)
-        case .list(let s,let i): drawList(s,i,&lcd)
+        case .list(let s,let option): drawList(s,index(option,s),&lcd)
         case .menu:
             let item = self.item, (icon,text) = describe(item), x = Lcd.middle-4
             lcd.header("Menu")
             lcd.text(item.rawValue,x,20,.big,align:.center)
             lcd.icon(icon,x,71)
             lcd.text(text,x,115,align:.center)
-            zone(0,12,Lcd.width,126,.select)
+            zone(0,12,Lcd.width,126,.select(item))
             scroll(items.firstIndex(of:item)!,items.count,&lcd)
         case .chats: lcd.header("Chats"); card(.chats,chats,&lcd)
         case .ask(let consent):
@@ -531,6 +544,7 @@ final class Screens {
             lcd.text(job.text,Lcd.middle,125,align:.center)
         }
         drawKeys(&lcd)
+        painted = (aim,keys.main.flatMap(named))
         return lcd
     }
     private var honking: Bool { c.state?.online == true && c.state?.runningVersion == "uncensored" }
@@ -566,9 +580,9 @@ final class Screens {
         lcd.paragraph(text,y)
     }
     private func rows(_ rows: [Setting], _ top: Int, _ lcd: inout Lcd) {
-        let live = place != .checking
+        let live = place != .checking, resting = live && aimed == nil
         for (i,s) in rows.enumerated() {
-            let y = top+i*14, on = live && foot == nil && i == row, missing = c.missing(s), opens = s == .advanced
+            let y = top+i*14, on = resting && i == row, missing = c.missing(s), opens = s == .advanced
             if on { lcd.fill(0,y,Lcd.width,14) }
             lcd.text(s.title+(c.edited(s) ? "*" : ""),4,y+3,on:!on)
             let value = live ? c.value(s) : "–", x = Lcd.width-10-Lcd.Face.small.width(value)
@@ -606,7 +620,7 @@ final class Screens {
                 let limits = Preset.allCases[from+k].limits
                 lcd.text("\(tokens(limits.context)), reply \(tokens(limits.response))",17,y+17,on:!on)
             }
-            zone(0,y,w,h,.pick(from+k))
+            zone(0,y,w,h,.pick(option))
         }
         if long { scroll(at,options.count,&lcd) }
     }
@@ -648,7 +662,7 @@ final class Screens {
             }
             caption(&lcd)
         }
-        if row > 0 || foot != nil || waiting { dotted(53,&lcd) }
+        if row > 0 || aimed != nil || waiting { dotted(53,&lcd) }
         rows(Setting.home,54,&lcd)
     }
     /// The line under the goose.

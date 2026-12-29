@@ -83,18 +83,24 @@ extension Snapshot {
         screens = Screens(c,capacity:48)
         screens.calm = calm
         if !state.silent { c.receive(desk.report.settled,at:Date(timeIntervalSinceReferenceDate:0)); c.bb = desk.bb }
+        look()
         state.edit(self)
-        _ = screens.draw()
+        look()
+    }
+    /// The next picture, as the window makes it after every key and report.
+    @discardableResult func look() -> Lcd {
+        screens.settle()
+        return screens.draw()
     }
     @discardableResult func press(_ buttons: Screens.Button...) -> Rig { press(buttons) }
-    @discardableResult func press(_ buttons: [Screens.Button]) -> Rig {
-        for b in buttons { screens.press(b) }
-        _ = screens.draw()
+    @discardableResult func press(_ buttons: [Screens.Button], held: Bool = false) -> Rig {
+        for b in buttons { screens.press(b,held:held); look() }
         return self
     }
+    func hover(_ x: Int, _ y: Int) { screens.hover(x,y); look() }
     func click(_ zone: Screens.Zone, count: Int = 1) {
         screens.click(zone.x+zone.width/2,zone.y+zone.height/2,count:count)
-        _ = screens.draw()
+        look()
     }
     func click(_ key: String) {
         for zone in screens.zones { if case .key(_,key) = zone.act { click(zone); return } }
@@ -105,7 +111,7 @@ extension Snapshot {
         // Retry and Chats start a read that is not a change.
         if [.failed,.chats].contains(screens.place) { turn() }
         while c.working || c.retrying { turn() }
-        _ = screens.draw()
+        look()
         return self
     }
 }
@@ -254,7 +260,7 @@ extension Snapshot {
         for shot in all {
             let scene = Rig(.named(shot.state))
             shot.play(scene)
-            let dots = scene.screens.draw().dots
+            let dots = scene.look().dots
             let rows = (0..<Lcd.height).map { y in String(dots[y*Lcd.width..<(y+1)*Lcd.width].map { $0 ? "#" : "." })+"\n" }
             try! rows.joined().write(toFile:folder+"/"+shot.name+".txt",atomically:false,encoding:.utf8)
         }

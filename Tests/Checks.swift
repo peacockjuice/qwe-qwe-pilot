@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// The logic behind the screen, driven by reports, keys and clicks. It never
 /// starts the helper: `Desk` answers instead.
@@ -10,7 +11,7 @@ import Foundation
     }
 
     static func run() {
-        for check in [drawings,messages,situations,functions,repeats,rows,edits,restarts,liveSpeed,blanks,stillness,wandering] { check() }
+        for check in [drawings,messages,situations,functions,repeats,changes,rows,edits,restarts,liveSpeed,scales,blanks,stillness,wandering] { check() }
         if problems.isEmpty {
             print("PASS · \(count) checks of the screen in \(Situation.all.count) situations")
             return
@@ -40,7 +41,7 @@ import Foundation
     /// The painted words: title, text above the settings, then the keys. A
     /// solid key is in (), a framed one in [].
     private static func words(_ rig: Rig) -> String {
-        let lcd = rig.screens.draw()
+        let lcd = rig.look()
         let keys = lcd.lines.filter { $0.y >= 139 }.map { l -> String in
             if l.face.height != Lcd.Face.key.height { return l.text }
             if lcd[l.x-3,l.y-1] { return "(\(l.text))" }
@@ -117,7 +118,7 @@ import Foundation
         for text in known { expect(all.contains(text),"“\(text)” was not found in the sources") }
         expect(all.count > 150,"only \(all.count) texts were found in the sources")
         func shown(_ text: String, _ rig: Rig, _ title: String) {
-            let lcd = rig.screens.draw(), body = lcd.lines.dropFirst().filter { $0.y < 139 }
+            let lcd = rig.look(), body = lcd.lines.dropFirst().filter { $0.y < 139 }
             func bare(_ s: String) -> String { s.filter { $0 != " " && $0 != "\n" } }
             layout(lcd,rig.screens.place,text)
             expect(lcd.lines[0].text == title && bare(body.map(\.text).joined()) == bare(text),"not shown in full: \(text)")
@@ -227,7 +228,7 @@ import Foundation
             expect(seen == screens[s.name],"\(s.name): \(seen)")
             for path in paths {
                 let rig = Rig(s).press(path)
-                layout(rig.screens.draw(),rig.screens.place,"\(s.name), \(keys(path))")
+                layout(rig.look(),rig.screens.place,"\(s.name), \(keys(path))")
             }
         }
     }
@@ -262,12 +263,12 @@ import Foundation
             let rig = Rig(.named(state)), before = rig.c.state!, name = "\(state) \(action)"
             rig.press(keys)
             expect(rig.screens.place == .work,"\(name): no sign of the work")
-            layout(rig.screens.draw(),.work,name)
+            layout(rig.look(),.work,name)
             rig.wait()
             check(rig.desk.sent.first,action,rig,before,name,engine:engine,version:version,profile:profile,levels:levels)
             let seen = words(rig)
             expect(seen == end,"\(name) ends with: \(seen)")
-            layout(rig.screens.draw(),rig.screens.place,name)
+            layout(rig.look(),rig.screens.place,name)
             // The end is over with one key, and the panel shows the new state without questions.
             rig.press(.enter)
             expect(!rig.c.editing && (rig.screens.place == .home || action == "stop"),"\(name): edits are left")
@@ -299,6 +300,17 @@ import Foundation
         play("ready",menu+[.down,.enter,.main],"apply",then:"Done | New limits are live. | (OK)",profile:small)
         play("ready",menu+[.down,.down,.enter,.enter]+yes,"copyReasoning",then:"Done | bb chats updated. | (OK)",levels:["a":"high","b":"low"])
 
+        // Something is left of an engine, and it may be of either.
+        for engine in ["splash","omlx"] {
+            let left = Rig(Situation(name:"",report:{ $0.turnOff("standby"); $0.preferred = engine }))
+            left.desk.stuck = true
+            for (keys,want) in [(menu,"Menu | Stop Quit the engine | Select Back"),([.enter],"Stop | Quit the engine? No model is loaded. Chats are kept. | Stop (Back)"),
+                                (yes,"Stopping | Quitting the engine | Please wait")] {
+                left.press(keys)
+                expect(words(left) == want,"stopped, \(engine): \(words(left))")
+            }
+        }
+
         // Command-S keeps the edits and leaves the server off.
         for name in ["edit, offline","edit, stopped","drift, offline","ready","edit","edit, bad reserve"] {
             let rig = Rig(.named(name)), before = rig.c.state!, off = !before.online
@@ -316,7 +328,7 @@ import Foundation
             rig.press(menu)
             var out = [String]()
             while true {
-                let item = rig.screens.draw().lines[1].text
+                let item = rig.look().lines[1].text
                 if out.contains(item) { return out }
                 out.append(item)
                 rig.press(.down)
@@ -364,11 +376,11 @@ import Foundation
         // The wheel walks a list one step at a time and stops at its ends.
         let wheel = Rig(.named("ready")).press(menu)
         for (i,delta) in [30.0,30,-10,-10,-10].enumerated() { wheel.screens.wheel(delta,at:Double(i)) }
-        expect(wheel.screens.draw().lines[1].text == "Restore","two notches down and one up show \(wheel.screens.draw().lines[1].text)")
+        expect(wheel.look().lines[1].text == "Restore","two notches down and one up show \(wheel.look().lines[1].text)")
         for i in 10..<20 { wheel.screens.wheel(30,at:Double(i)) }
-        expect(wheel.screens.draw().lines[1].text == "Logs","the wheel does not stop at the last item")
+        expect(wheel.look().lines[1].text == "Logs","the wheel does not stop at the last item")
         wheel.screens.wheel(-30,at:20); wheel.screens.wheel(-30,at:20.05)
-        expect(wheel.screens.draw().lines[1].text == "Chats","one flick of the wheel is more than one step")
+        expect(wheel.look().lines[1].text == "Chats","one flick of the wheel is more than one step")
     }
 
     // MARK: Repeated input
@@ -401,7 +413,7 @@ import Foundation
                     let once = rig.desk.sent.count-past+(rig.c.working ? 1 : 0), place = rig.screens.place
                     for _ in 0..<(held ? 30 : 2) {
                         if !quick { rig.wait() }
-                        rig.screens.press(button,held:held)
+                        rig.press([button],held:held)
                     }
                     expect(!held || !quick || rig.screens.place == place,"\(s.name), \(keys(path)): \(button) kept down leaves \(place)")
                     rig.wait()
@@ -429,13 +441,64 @@ import Foundation
         expect(!old.c.working,"a click meant for Reset pressed Start")
     }
 
+    /// A report can come right before a key is pressed. The key then does what
+    /// it was painted with, or nothing.
+    private static func changes() {
+        typealias Side = Screens.Side
+        func name(_ side: Side, _ rig: Rig) -> String? {
+            for case .key(side,let name) in rig.screens.zones.map(\.act) { return name }
+            return nil
+        }
+        /// The solid or framed key.
+        func main(_ rig: Rig) -> String? {
+            words(rig).split(separator:"|").last!.split { "([".contains($0) }.dropFirst().last.map { String($0.prefix { !")]".contains($0) }) }
+        }
+        let known = Situation.all.filter { !$0.silent }, reports = known.map { (name:$0.name,rig:Rig($0)) }
+        for a in known { for b in reports {
+            func report(to rig: Rig) {
+                rig.c.receive(b.rig.desk.report.settled,at:Date(timeIntervalSinceReferenceDate:9))
+                (rig.c.bb,rig.c.issue) = (b.rig.c.bb,b.rig.c.issue)
+            }
+            let title = "\(a.name), then \(b.name)", old = Rig(a), new = Rig(a)
+            report(to:new)
+            new.look()
+            for side in [Side.left,.right] {
+                guard let was = name(side,old), was != name(side,new) else { continue }
+                let rig = Rig(a), key = rig.screens.zones.last { $0.act == .key(side,was) }!
+                rig.hover(key.x,key.y)
+                report(to:rig)
+                let place = rig.screens.place
+                rig.screens.press(.enter)
+                expect(rig.screens.place == place,"\(title): Return meant for \(was) leads to \(rig.screens.place)")
+                // Painted anew, the cursor is off the key, and Return is harmless.
+                rig.look()
+                if place != .home { continue }
+                expect(!words(rig).contains("("),"\(title): the cursor meant for \(was) is on a key: \(words(rig))")
+                rig.press(.enter)
+                expect([.list,.note,.advanced].contains(rig.screens.place),"\(title): Return leads to \(rig.screens.place)")
+            }
+            if main(old) != main(new) {
+                let rig = Rig(a)
+                report(to:rig)
+                rig.screens.press(.main)
+                expect(rig.screens.place != .work,"\(title): Command-Return pressed \(main(new) ?? "nothing") instead of \(main(old) ?? "nothing")")
+            }
+        } }
+        // The same for an option that a report takes out of an open list.
+        let odd = Rig(Situation(name:"",report:{ $0.profile.context = 100_000 })).press(.down,.down,.down,.enter)
+        expect(words(odd).contains("100 000"),"no custom size in the list: \(words(odd))")
+        odd.c.receive(Desk.ready,at:Date(timeIntervalSinceReferenceDate:9))
+        odd.screens.press(.enter)
+        expect(odd.screens.place == .list && odd.c.draft == .balance,"Return chose \(odd.c.draft.context) instead of 100000")
+    }
+
     /// Return on a row opens it and never sends anything. Row 6 and on are in Advanced.
     private static func rows() {
         for s in Situation.all where Rig(s).screens.place == .home {
             for i in 0..<Setting.home.count+Setting.more.count {
                 let rig = Rig(s), more = i-Setting.home.count
-                rig.screens.hover(20,59+14*min(i,Setting.home.count-1))
-                if more >= 0 { rig.press(.enter); rig.screens.hover(20,19+14*more) }
+                rig.hover(20,59+14*min(i,Setting.home.count-1))
+                if more >= 0 { rig.press(.enter); rig.hover(20,19+14*more) }
                 rig.press(.enter)
                 expect([.list,.note,.advanced].contains(rig.screens.place),"\(s.name): Return on row \(i) leads to \(rig.screens.place)")
                 rig.press(.enter,.right,.left).wait()
@@ -464,12 +527,12 @@ import Foundation
             expect([.home,.failed,.checking].contains(rig.screens.place),"\(s.name), \(keys(path)): Esc leads to \(rig.screens.place)")
         } }
         for (i,row) in Setting.more.enumerated() {
-            for close in [Screens.Button.back,.enter] {
+            for mouse in [false,true] {
                 let rig = Rig(.named("ready")).press(.up,.up,.enter)
                 rig.press(Array(repeating:.down,count:i)+[.right])
                 let edited = now(rig)
-                // Esc, or a click on Done: both keep the edit.
-                if close == .back { rig.press(.back) } else { rig.click("Done") }
+                expect(words(rig).hasSuffix("| Back"),"the keys of Advanced: \(words(rig))")
+                if mouse { rig.click("Back") } else { rig.press(.back) }
                 expect(rig.c.editing && now(rig) == edited && rig.screens.place == .home,"leaving Advanced lost the edit of \(row)")
                 rig.click("Reset")
                 expect(!rig.c.editing,"Reset kept the edit of \(row)")
@@ -543,7 +606,7 @@ import Foundation
             let rig = Rig(.named("ready"))
             return reads.enumerated().map { i,s in
                 rig.c.receive(s,at:Date(timeIntervalSinceReferenceDate:Double(i)*2.5))
-                return rig.screens.draw().lines[1].text
+                return rig.look().lines[1].text
             }
         }
         for (name,got,want) in [
@@ -559,11 +622,25 @@ import Foundation
         }
     }
 
+    /// Eleven blocks a scale: speed up to 120, memory up to the 48 GiB of the
+    /// test Mac. Any reading lights at least one, no reading none.
+    private static func scales() {
+        func lit(_ lcd: Lcd, _ x: Int) -> [Bool] { (0..<11).map { lcd[x,44-$0*3] } }
+        for (speed,blocks) in [(nil,0),(0,0),(0.1,1),(5,1),(16.3,1),(16.4,2),(60,6),(77.8,7),(105.7,10),(114.5,10),(114.6,11),(120,11),(183,11)] as [(Double?,Int)] {
+            let seen = lit(Rig(Situation(name:"",report:{ $0.speed = speed })).look(),2)
+            expect(seen == (0..<11).map { $0 < blocks },"\(speed ?? -1) tok/s lights \(seen.filter { $0 }.count) blocks, not \(blocks)")
+        }
+        for (memory,blocks) in [(nil,0),(0,0),(0.1,1),(1.2,1),(6.5,1),(6.6,2),(21.9,5),(24,6),(25.2,6),(44.1,10),(45.9,11),(48,11),(64,11)] as [(Double?,Int)] {
+            let seen = lit(Rig(Situation(name:"",report:{ $0.memory = memory.map(Desk.gib) })).look(),Lcd.width-7)
+            expect(seen == (0..<11).map { $0 < blocks },"\(memory ?? -1) GiB lights \(seen.filter { $0 }.count) blocks, not \(blocks)")
+        }
+    }
+
     /// No data is a dash and an empty scale, not a zero and not a default.
     private static func blanks() {
         for (name,speed,memory) in [("checking",false,false),("weights",false,true),("sleeping",false,true),("reading",false,true),
                                     ("oMLX, nothing measured",false,false),("offline",false,false),("ready",true,true)] {
-            let rig = Rig(.named(name)), lcd = rig.screens.draw(), texts = lcd.lines.map(\.text)
+            let rig = Rig(.named(name)), lcd = rig.look(), texts = lcd.lines.map(\.text)
             expect(!texts.contains { ["0","0.0","0%","0 tokens"].contains($0) },"\(name) shows a zero")
             // The lowest block of each scale.
             expect(lcd[2,44] == speed && lcd[Lcd.width-7,44] == memory,"\(name): a scale is wrong")
@@ -571,7 +648,7 @@ import Foundation
                 expect((texts[1] == "–") != speed && (texts[3] == "–") != memory,"\(name) shows \(texts[1]) and \(texts[3])")
             }
         }
-        let checking = Rig(.named("checking")).screens.draw().lines.map(\.text)
+        let checking = Rig(.named("checking")).look().lines.map(\.text)
         expect(checking.filter { $0 == "–" }.count == Setting.home.count,"checking shows values: \(checking)")
         expect(!words(Rig(.named("oMLX, generating"))).contains("tokens"),"a count that oMLX does not give")
         let stop = Rig(.named("oMLX, nothing measured")).press(.up,.right,.enter)
@@ -584,20 +661,20 @@ import Foundation
         let times = stride(from:0.0,to:10,by:0.06)
         // Reduce Motion: no picture changes on its own, in any state.
         for s in Situation.all+[Situation(name:"work",edit:{ $0.desk.stuck = true; $0.press(.right,.main) })] {
-            let rig = Rig(s), first = rig.screens.draw().dots
-            expect(!times.contains { rig.screens.tick($0) } && rig.screens.draw().dots == first,"\(s.name) moves with Reduce Motion")
+            let rig = Rig(s), first = rig.look().dots
+            expect(!times.contains { rig.screens.tick($0) } && rig.look().dots == first,"\(s.name) moves with Reduce Motion")
             if rig.c.memoryLow {
-                expect(words(rig).contains("Memory is low") && rig.screens.draw()[Lcd.width-7,17],"\(s.name): low memory is not seen with Reduce Motion")
+                expect(words(rig).contains("Memory is low") && rig.look()[Lcd.width-7,17],"\(s.name): low memory is not seen with Reduce Motion")
             }
         }
         func frames(_ rig: Rig) -> (count: Int, pictures: Int) {
             var seen = Set<[Bool]>(), count = 0
-            for t in times where rig.screens.tick(t) { count += 1; seen.insert(rig.screens.draw().dots) }
+            for t in times where rig.screens.tick(t) { count += 1; seen.insert(rig.look().dots) }
             return (count,seen.count)
         }
         // With motion the scales arrive, the eye winks and then nothing is drawn.
         let ready = Rig(.named("ready"),calm:false), still = frames(ready)
-        expect(still.pictures > 5 && still.count < 60 && ready.screens.draw().dots == Rig(.named("ready")).screens.draw().dots,
+        expect(still.pictures > 5 && still.count < 60 && ready.look().dots == Rig(.named("ready")).look().dots,
                "an idle panel draws \(still.count) frames in 10 s")
         expect(frames(Rig(.named("offline"),calm:false)).count == 0,"a panel without a server draws frames")
         let low = Rig(.named("low"),calm:false)
@@ -621,7 +698,9 @@ import Foundation
         let buttons: [Screens.Button] = [.up,.down,.left,.right,.back,.enter,.enter,.main]
         for s in Situation.all { for _ in 0..<3 {
             let rig = Rig(s,calm:random(2) == 0)
-            var steps = [String]()
+            var steps = [String](), published = 0
+            let watch = rig.c.objectWillChange.sink { published += 1 }
+            defer { watch.cancel() }
             for t in 1...50 {
                 let zones = rig.screens.zones, idle = !rig.c.working, solid = words(rig).contains("(")
                 var starts = false, step: String
@@ -650,7 +729,11 @@ import Foundation
                 steps.append(step)
                 expect(!idle || !rig.c.working || starts,"\(s.name): a change starts after \(steps.suffix(6))")
                 if rig.c.working && random(2) == 0 { rig.wait() }
-                layout(rig.screens.draw(),rig.screens.place,"\(s.name) \(steps.suffix(6))")
+                layout(rig.look(),rig.screens.place,"\(s.name) \(steps.suffix(6))")
+                // A picture that changes the controller would ask for the next one.
+                let before = published
+                _ = rig.screens.draw()
+                expect(published == before,"\(s.name): drawing changes the controller after \(steps.suffix(6))")
             }
             rig.wait()
         } }
